@@ -1,0 +1,13 @@
+# Copie para terraform.tfvars e preencha. NAO commite o terraform.tfvars.
+
+project_id      = "meu-projeto-gcp"
+region          = "us-central1"
+github_repo     = "gustavo/segundo-cerebro-vault"
+github_pat      = "github_pat_..."
+slack_bot_token = "xoxb-..."
+
+# opcionais
+# cron         = "0 8-23 * * *"
+# canal_inbox  = "notas_gerais"
+# gemini_model = "gemini-2.5-flash"
+# janela_dias  = 7

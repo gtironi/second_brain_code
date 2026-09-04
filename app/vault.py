@@ -1,0 +1,177 @@
+"""O vault: repositorio GitHub que tambem e o vault do Obsidian.
+
+    projetos/<slug>/README.md   <- descricao do projeto (indice de roteamento)
+    projetos/<slug>/notas/*.md  <- as notas
+    inbox/*.md                  <- nao soube rotear
+
+O audio NAO e commitado: 5 min de voz sao alguns MB, e o historico do git nunca
+esquece. Fica so o permalink do Slack no frontmatter.
+"""
+
+import logging
+import re
+import subprocess
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+INBOX = "inbox"
+
+
+class Vault:
+    def __init__(self, repo: str, pat: str, destino: Path):
+        self._url = f"https://x-access-token:{pat}@github.com/{repo}.git"
+        self._repo = repo
+        self.raiz = destino
+
+    # --- git -------------------------------------------------------------
+
+    def clonar(self) -> None:
+        log.info("clonando %s", self._repo)
+        self._git("clone", "--depth", "1", self._url, str(self.raiz), cwd=None)
+        self._git("config", "user.name", "segundo-cerebro[bot]")
+        self._git("config", "user.email", "segundo-cerebro@users.noreply.github.com")
+
+    def publicar(self, mensagem: str) -> None:
+        self._git("add", "-A")
+        if not self._git("status", "--porcelain", capturar=True).strip():
+            log.info("nada mudou no vault")
+            return
+        self._git("commit", "-m", mensagem)
+        # voce pode ter editado o vault pelo Obsidian enquanto o job rodava
+        self._git("pull", "--rebase", "--autostash")
+        self._git("push")
+        log.info("push ok: %s", mensagem)
+
+    def _git(self, *args: str, cwd: Path | None = ..., capturar: bool = False) -> str:
+        r = subprocess.run(
+            ["git", *args],
+            cwd=str(self.raiz) if cwd is ... else cwd,
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            # nunca vaze o PAT (ele esta na URL do remote) no log de erro
+            erro = _censurar(r.stderr.strip())
+            raise RuntimeError(f"git {args[0]} falhou: {erro}")
+        return r.stdout if capturar else ""
+
+    # --- conteudo --------------------------------------------------------
+
+    def projetos(self) -> list[str]:
+        base = self.raiz / "projetos"
+        return sorted(p.name for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
+
+    def indice(self) -> str:
+        """Concatena os README.md dos projetos. E o unico contexto de roteamento."""
+        partes = []
+        for slug in self.projetos():
+            readme = self.raiz / "projetos" / slug / "README.md"
+            desc = readme.read_text(encoding="utf-8").strip() if readme.is_file() else ""
+            partes.append(f"### {slug}\n{desc or '(sem descricao)'}")
+        return "\n\n".join(partes) or "(nenhum projeto cadastrado ainda)"
+
+    def garantir_projeto(self, slug: str) -> None:
+        """Canal novo no Slack vira pasta nova no vault, com README de rascunho."""
+        pasta = self.raiz / "projetos" / slug
+        if pasta.is_dir():
+            return
+        (pasta / "notas").mkdir(parents=True, exist_ok=True)
+        (pasta / "README.md").write_text(
+            f"# {slug}\n\n"
+            f"**Slug:** {slug}\n"
+            f"**Status:** rascunho\n"
+            f"**O que e:** TODO — escreva 5 linhas aqui. Este texto e o unico contexto "
+            f"que o modelo usa pra rotear notas do canal de inbox.\n"
+            f"**Assuntos que caem aqui:** TODO\n",
+            encoding="utf-8",
+        )
+        log.info("projeto novo criado no vault: %s", slug)
+
+    def escrever_nota(self, dados: dict, transcricao: str, meta: dict) -> Path:
+        projeto = dados["projeto"]
+        if projeto == INBOX or projeto not in self.projetos():
+            pasta = self.raiz / INBOX
+        else:
+            pasta = self.raiz / "projetos" / projeto / "notas"
+        pasta.mkdir(parents=True, exist_ok=True)
+
+        dia = datetime.fromtimestamp(float(meta["ts"])).strftime("%Y-%m-%d")
+        caminho = _sem_colisao(pasta, f"{dia}-{_slug(dados['slug_arquivo'])}")
+        caminho.write_text(_markdown(dados, transcricao, meta), encoding="utf-8")
+        log.info("nota escrita: %s", caminho.relative_to(self.raiz))
+        return caminho
+
+
+def _markdown(d: dict, transcricao: str, meta: dict) -> str:
+    quando = datetime.fromtimestamp(float(meta["ts"])).astimezone().isoformat(timespec="seconds")
+    tags = ", ".join(_slug(t) for t in d.get("tags", []))
+    obscuros = d.get("pontos_obscuros") or []
+    acoes = d.get("acoes") or []
+
+    fm = [
+        "---",
+        f"data: {quando}",
+        f"projeto: {d['projeto']}",
+        f"tipo: {d['tipo']}",
+        f"titulo: {_yaml(d['titulo'])}",
+        f"tags: [{tags}]",
+        f"canal: {meta['canal']}",
+        f"confianca_roteamento: {d['confianca']}",
+        f"roteamento: {_yaml(d['justificativa'])}",
+        f"audio: {_yaml(meta['arquivo'])}",
+        f"slack: {meta['permalink']}",
+        "---",
+    ]
+
+    corpo = [
+        "",
+        f"# {d['titulo']}",
+        "",
+        "## Resumo",
+        "",
+        d["resumo"].strip(),
+        "",
+        "## Nota",
+        "",
+        d["texto_limpo"].strip(),
+        "",
+    ]
+    if acoes:
+        corpo += ["## Ações", ""] + [f"- [ ] {a}" for a in acoes] + [""]
+    if obscuros:
+        corpo += ["## Pontos que ficaram obscuros", ""] + [f"- {p}" for p in obscuros] + [""]
+    corpo += [
+        "---",
+        "",
+        "<details>",
+        "<summary>Transcrição original</summary>",
+        "",
+        transcricao.strip(),
+        "",
+        "</details>",
+        "",
+    ]
+    return "\n".join(fm + corpo)
+
+
+def _slug(texto: str) -> str:
+    t = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", t.lower())).strip("-") or "nota"
+
+
+def _yaml(v: str) -> str:
+    return '"' + str(v).replace('"', "'").replace("\n", " ") + '"'
+
+
+def _sem_colisao(pasta: Path, base: str) -> Path:
+    caminho, n = pasta / f"{base}.md", 2
+    while caminho.exists():
+        caminho, n = pasta / f"{base}-{n}.md", n + 1
+    return caminho
+
+
+def _censurar(texto: str) -> str:
+    return re.sub(r"x-access-token:[^@]+@", "x-access-token:***@", texto)

@@ -1,0 +1,19 @@
+# segredos
+.env
+*.tfvars
+!*.tfvars.example
+*-sa.json
+*credentials*.json
+
+# terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

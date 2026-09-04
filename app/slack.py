@@ -1,0 +1,164 @@
+"""Slack: achar audios nao processados, baixar, e marcar com reacao.
+
+Estado do sistema = reacoes na propria mensagem. Sem banco, sem arquivo de estado:
+  (nada)  -> pendente
+  ✅      -> processado (reagir na mao tambem funciona como "ignora esse")
+  ❌      -> deu erro, olhe o log
+
+IMPORTANTE: listamos audios via files.list (1 chamada, workspace inteiro), NAO via
+conversations.history por canal. Testamos as duas: chamar conversations.history em
+loop, uma vez por canal, e apps que nao sao listados no Slack Marketplace tomam
+throttling silencioso — a resposta volta com ok=true e "messages": [] em vez de erro,
+de forma intermitente. files.list nao sofre disso e ainda escala melhor (1 chamada
+independente do numero de canais, em vez de N).
+"""
+
+import logging
+import time
+from dataclasses import dataclass
+
+import requests
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+
+log = logging.getLogger(__name__)
+
+OK = "white_check_mark"
+ERRO = "x"
+
+# Rotulos a tentar no Gemini, em ordem. O clip de voz do Slack chega como
+# audio/mp4 (AAC dentro de container MP4) e a lista documentada do Gemini fala
+# em audio/aac — entao tentamos os dois antes de desistir.
+MIME_GEMINI = {
+    "audio/mp4": ["audio/aac", "audio/mp4"],
+    "audio/x-m4a": ["audio/aac", "audio/mp4"],
+    "audio/m4a": ["audio/aac", "audio/mp4"],
+    "audio/aac": ["audio/aac"],
+    "audio/mpeg": ["audio/mp3"],
+    "audio/mp3": ["audio/mp3"],
+    "audio/wav": ["audio/wav"],
+    "audio/x-wav": ["audio/wav"],
+    "audio/ogg": ["audio/ogg"],
+    "audio/opus": ["audio/ogg"],
+    "audio/flac": ["audio/flac"],
+    "audio/x-flac": ["audio/flac"],
+}
+
+
+@dataclass
+class Audio:
+    canal_id: str
+    canal: str
+    ts: str
+    nome: str
+    mimetype: str
+    url: str
+    permalink: str
+
+    @property
+    def mimes_gemini(self) -> list[str]:
+        m = MIME_GEMINI.get(self.mimetype.lower())
+        if not m:
+            log.warning("mimetype %s nao mapeado, mandando cru pro Gemini", self.mimetype)
+            return [self.mimetype]
+        return m
+
+
+class Slack:
+    def __init__(self, token: str):
+        self._token = token
+        self.api = WebClient(token=token)
+
+    def canais(self) -> dict[str, str]:
+        """id -> nome dos canais em que o bot foi convidado. Ele so enxerga esses."""
+        saida, cursor = {}, None
+        while True:
+            r = self.api.users_conversations(
+                types="public_channel,private_channel", limit=200, cursor=cursor
+            )
+            saida |= {c["id"]: c["name"] for c in r["channels"]}
+            cursor = r.get("response_metadata", {}).get("next_cursor")
+            if not cursor:
+                return saida
+
+    def pendentes(self, janela_dias: int) -> list[Audio]:
+        """Audios sem reacao ✅, dentro da janela, nos canais em que o bot esta."""
+        nomes = self.canais()
+        oldest = time.time() - janela_dias * 86400
+        arquivos = self._arquivos_de_audio(oldest)
+
+        saida = []
+        for f in arquivos:
+            canal_id = next(iter(f.get("channels") or []), None)
+            canal = nomes.get(canal_id)
+            if not canal:
+                continue  # arquivo em canal onde o bot nao esta (ou DM/grupo)
+
+            ts = self._ts_da_mensagem(f["id"])
+            if not ts:
+                log.warning("audio %s sem mensagem associada, pulando", f["id"])
+                continue
+            if self._ja_marcado(canal_id, ts):
+                continue
+
+            saida.append(
+                Audio(
+                    canal_id=canal_id,
+                    canal=canal,
+                    ts=ts,
+                    nome=f.get("name") or f["id"],
+                    mimetype=f["mimetype"],
+                    url=f.get("url_private_download") or f["url_private"],
+                    permalink=f.get("permalink", ""),
+                )
+            )
+        saida.sort(key=lambda a: float(a.ts))
+        log.info("%d audio(s) pendente(s)", len(saida))
+        return saida
+
+    def _arquivos_de_audio(self, oldest: float) -> list[dict]:
+        saida, pagina = [], 1
+        while True:
+            r = self.api.files_list(types="audio", ts_from=str(oldest), count=200, page=pagina)
+            saida += [f for f in r["files"] if (f.get("mimetype") or "").startswith("audio/")]
+            paginacao = r.get("paging", {})
+            if pagina >= paginacao.get("pages", 1):
+                return saida
+            pagina += 1
+
+    def _ts_da_mensagem(self, file_id: str) -> str | None:
+        try:
+            shares = self.api.files_info(file=file_id)["file"].get("shares") or {}
+        except SlackApiError as e:
+            log.warning("files.info falhou para %s: %s", file_id, e)
+            return None
+        for canais in shares.values():  # "public" e/ou "private"
+            for compartilhamentos in canais.values():
+                if compartilhamentos:
+                    return compartilhamentos[0]["ts"]
+        return None
+
+    def _ja_marcado(self, canal_id: str, ts: str) -> bool:
+        try:
+            r = self.api.reactions_get(channel=canal_id, timestamp=ts)
+        except SlackApiError as e:
+            log.warning("reactions.get falhou para %s/%s: %s", canal_id, ts, e)
+            return False
+        reacoes = r.get("message", {}).get("reactions", []) or []
+        return any(x["name"] == OK for x in reacoes)
+
+    def baixar(self, audio: Audio) -> bytes:
+        r = requests.get(
+            audio.url, headers={"Authorization": f"Bearer {self._token}"}, timeout=120
+        )
+        r.raise_for_status()
+        if r.content[:15].lstrip().startswith(b"<!DOCTYPE html"):
+            raise RuntimeError("Slack devolveu HTML: token sem escopo files:read?")
+        return r.content
+
+    def reagir(self, audio: Audio, emoji: str) -> None:
+        try:
+            self.api.reactions_add(channel=audio.canal_id, timestamp=audio.ts, name=emoji)
+        except SlackApiError as e:
+            if e.response.get("error") != "already_reacted":
+                log.warning("nao consegui reagir %s: %s", emoji, e)
