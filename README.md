@@ -67,9 +67,6 @@ No webhook, no database, no queue. Polling instead of push because nothing here 
 real-time — the job runs hourly, costs a few seconds of CPU when there's nothing new,
 and every state transition is a Slack reaction, auditable in the UI you already use.
 
-Full architecture notes, the decisions behind each choice, and what was tried and
-rejected: [PLAN.md](PLAN.md).
-
 ## Setup
 
 Step-by-step: [SETUP.md](SETUP.md).
