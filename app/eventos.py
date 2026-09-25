@@ -48,11 +48,15 @@ def _corrigir(evento: dict) -> None:
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         corpo = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        if not VERIFICADOR.is_valid(
-            body=corpo.decode("utf-8"),
-            timestamp=self.headers.get("X-Slack-Request-Timestamp", ""),
-            signature=self.headers.get("X-Slack-Signature", ""),
-        ):
+        timestamp = self.headers.get("X-Slack-Request-Timestamp", "")
+        signature = self.headers.get("X-Slack-Signature", "")
+        try:
+            valido = bool(timestamp and signature) and VERIFICADOR.is_valid(
+                body=corpo.decode("utf-8"), timestamp=timestamp, signature=signature
+            )
+        except Exception:
+            valido = False
+        if not valido:
             self.send_response(401)
             self.end_headers()
             return
