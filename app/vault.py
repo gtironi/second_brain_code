@@ -8,6 +8,7 @@ O audio NAO e commitado: 5 min de voz sao alguns MB, e o historico do git nunca
 esquece. Fica so o permalink do Slack no frontmatter.
 """
 
+import json
 import logging
 import re
 import subprocess
@@ -103,6 +104,35 @@ class Vault:
         caminho.write_text(_markdown(dados, transcricao, meta), encoding="utf-8")
         log.info("nota escrita: %s", caminho.relative_to(self.raiz))
         return caminho
+
+    def ler_json(self, rel: str, padrao: dict) -> dict:
+        p = self.raiz / rel
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else padrao
+
+    def escrever_json(self, rel: str, dados: dict) -> Path:
+        p = self.raiz / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+        return p
+
+    def anexar_diario(self, mes: str, dia: str, bullets: list[str]) -> Path:
+        """Um arquivo por mes (atividades/YYYY-MM.md), com uma secao por dia."""
+        p = self.raiz / "atividades" / f"{mes}.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        linhas = (p.read_text(encoding="utf-8").splitlines()
+                  if p.is_file() else [f"# Atividades — {mes}", ""])
+        cabecalho = f"## {dia}"
+        itens = [f"- {b}" for b in bullets]
+        if cabecalho in linhas:
+            i = linhas.index(cabecalho) + 1
+            while i < len(linhas) and not linhas[i].startswith("## "):
+                i += 1
+            linhas[i:i] = itens
+        else:
+            linhas += [cabecalho, ""] + itens + [""]
+        p.write_text("\n".join(linhas).rstrip() + "\n", encoding="utf-8")
+        log.info("diario escrito: %s (%d bullets)", p.relative_to(self.raiz), len(bullets))
+        return p
 
 
 def _markdown(d: dict, transcricao: str, meta: dict) -> str:

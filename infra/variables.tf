@@ -32,10 +32,28 @@ variable "slack_bot_token" {
   description = "Bot User OAuth Token do Slack app (xoxb-...)"
 }
 
+variable "slack_signing_secret" {
+  type        = string
+  sensitive   = true
+  description = "Signing Secret do Slack app (Event Subscriptions); usado pelo servico de eventos"
+}
+
 variable "canal_inbox" {
   type        = string
   default     = "notas_gerais"
   description = "canal onde o modelo decide o projeto; os outros canais viram pasta direto"
+}
+
+variable "canal_toefl" {
+  type        = string
+  default     = "toefl"
+  description = "canal de estudo TOEFL; nao vira nota, tem correcao em tempo real"
+}
+
+variable "canal_diario" {
+  type        = string
+  default     = "diario"
+  description = "canal de registro diario; audio vira append em atividades/YYYY-MM.md"
 }
 
 variable "gemini_model" {

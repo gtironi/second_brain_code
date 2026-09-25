@@ -1,12 +1,15 @@
 """Segundo cerebro: audio no Slack -> nota estruturada no vault do Obsidian/GitHub.
 
-Roda como Cloud Run Job, disparado pelo Cloud Scheduler. Sem servidor, sem endpoint
-publico, sem banco. Se nao tem audio novo, gasta ~5 segundos de CPU e morre.
+Roda como Cloud Run Job, disparado pelo Cloud Scheduler. Se nao tem nada pra fazer,
+gasta ~5 segundos de CPU e morre.
 
 Fluxo:
-    1. clona o vault
-    2. lista audios sem ✅ nos canais do Slack em que o bot esta
-    3. por audio: baixa -> transcreve -> estrutura -> escreve o .md
+    1. (TOEFL) envia a tarefa do dia ou a revisao de quarta, se for a hora
+    2. clona o vault
+    3. lista audios sem ✅ nos canais em que o bot esta
+       - #toefl: ignorado (corrigido em tempo real pelo servico de eventos)
+       - #diario: transcreve e anexa em atividades/YYYY-MM.md
+       - outros: baixa -> transcreve -> estrutura -> escreve o .md
     4. um commit com o lote inteiro -> push
     5. reage ✅ so no que sobreviveu ao push
 """
@@ -15,10 +18,13 @@ import argparse
 import logging
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
+import diario
 import llm
 import slack
+import toefl
 import vault
 from config import Config
 
@@ -37,8 +43,10 @@ def main() -> int:
     cfg = Config.do_ambiente()
     sl = slack.Slack(cfg.slack_token)
 
+    agora = datetime.now()
     pendentes = sl.pendentes(cfg.janela_dias)
-    if not pendentes:
+    toefl_devido = (agora.hour >= cfg.hora_toefl and toefl.acao_do_dia(agora) is not None)
+    if not pendentes and not toefl_devido:
         log.info("nada novo, ate a proxima")
         return 0
 
@@ -49,11 +57,27 @@ def main() -> int:
     cerebro = llm.LLM(cfg.gcp_project, cfg.gcp_location, cfg.modelo)
     indice = v.indice()
 
+    mudou = False
+    if not args.dry_run:
+        mudou = toefl.executar(sl, v, cerebro, cfg, agora)
+
     processados, falhas, projetos_tocados = [], 0, set()
 
     for audio in pendentes:
         log.info("--- #%s %s (%s)", audio.canal, audio.nome, audio.ts)
+        # o #toefl e corrigido em tempo real pelo servico de eventos, nunca vira nota
+        if audio.canal == cfg.canal_toefl:
+            continue
         try:
+            if audio.canal == cfg.canal_diario:
+                if args.dry_run:
+                    log.info("dry-run: diario %s ignorado", audio.nome)
+                    continue
+                diario.processar(sl, v, cerebro, audio)
+                processados.append(audio)
+                mudou = True
+                continue
+
             # canal == projeto, exceto o canal de inbox, onde o modelo decide
             if audio.canal == cfg.canal_inbox:
                 projeto = None
@@ -87,8 +111,8 @@ def main() -> int:
         log.info("dry-run: nada foi commitado nem marcado")
         return 0
 
-    if processados:
-        alvos = ", ".join(sorted(projetos_tocados))
+    if mudou:
+        alvos = ", ".join(sorted(projetos_tocados)) or "toefl/diario"
         v.publicar(f"notas: {len(processados)} nova(s) ({alvos})")
         # so marca ✅ depois do push: se o push falhar, nada se perde
         for audio in processados:

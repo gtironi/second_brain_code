@@ -98,7 +98,7 @@ class Slack:
             if not ts:
                 log.warning("audio %s sem mensagem associada, pulando", f["id"])
                 continue
-            if self._ja_marcado(canal_id, ts):
+            if self.ja_marcado(canal_id, ts):
                 continue
 
             saida.append(
@@ -138,7 +138,7 @@ class Slack:
                     return compartilhamentos[0]["ts"]
         return None
 
-    def _ja_marcado(self, canal_id: str, ts: str) -> bool:
+    def ja_marcado(self, canal_id: str, ts: str) -> bool:
         try:
             r = self.api.reactions_get(channel=canal_id, timestamp=ts)
         except SlackApiError as e:
@@ -148,8 +148,11 @@ class Slack:
         return any(x["name"] == OK for x in reacoes)
 
     def baixar(self, audio: Audio) -> bytes:
+        return self.baixar_url(audio.url)
+
+    def baixar_url(self, url: str) -> bytes:
         r = requests.get(
-            audio.url, headers={"Authorization": f"Bearer {self._token}"}, timeout=120
+            url, headers={"Authorization": f"Bearer {self._token}"}, timeout=120
         )
         r.raise_for_status()
         if r.content[:15].lstrip().startswith(b"<!DOCTYPE html"):
@@ -157,8 +160,27 @@ class Slack:
         return r.content
 
     def reagir(self, audio: Audio, emoji: str) -> None:
+        self.reagir_msg(audio.canal_id, audio.ts, emoji)
+
+    def reagir_msg(self, canal_id: str, ts: str, emoji: str) -> None:
         try:
-            self.api.reactions_add(channel=audio.canal_id, timestamp=audio.ts, name=emoji)
+            self.api.reactions_add(channel=canal_id, timestamp=ts, name=emoji)
         except SlackApiError as e:
             if e.response.get("error") != "already_reacted":
                 log.warning("nao consegui reagir %s: %s", emoji, e)
+
+    # --- TOEFL / diario --------------------------------------------------
+
+    def canal_id(self, nome: str) -> str | None:
+        return next((i for i, n in self.canais().items() if n == nome), None)
+
+    def postar(self, canal_id: str, texto: str, thread_ts: str | None = None) -> str:
+        r = self.api.chat_postMessage(channel=canal_id, text=texto, thread_ts=thread_ts)
+        return r["ts"]
+
+    def mensagem(self, canal_id: str, ts: str) -> dict | None:
+        r = self.api.conversations_replies(channel=canal_id, ts=ts, limit=1)
+        return next(iter(r.get("messages") or []), None)
+
+    def respostas(self, canal_id: str, ts: str) -> list[dict]:
+        return self.api.conversations_replies(channel=canal_id, ts=ts, limit=200)["messages"]

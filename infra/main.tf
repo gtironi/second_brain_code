@@ -94,6 +94,26 @@ resource "google_secret_manager_secret_iam_member" "github" {
   member    = "serviceAccount:${google_service_account.job.email}"
 }
 
+# signing secret do Slack: usado so pelo servico de eventos pra validar o webhook
+resource "google_secret_manager_secret" "signing" {
+  secret_id = "${local.nome}-slack-signing"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "signing" {
+  secret      = google_secret_manager_secret.signing.id
+  secret_data = var.slack_signing_secret
+}
+
+resource "google_secret_manager_secret_iam_member" "signing" {
+  secret_id = google_secret_manager_secret.signing.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.job.email}"
+}
+
 # ---------------------------------------------------------------------------
 # Imagem e job
 # ---------------------------------------------------------------------------
@@ -153,6 +173,14 @@ resource "google_cloud_run_v2_job" "job" {
           value = var.canal_inbox
         }
         env {
+          name  = "CANAL_TOEFL"
+          value = var.canal_toefl
+        }
+        env {
+          name  = "CANAL_DIARIO"
+          value = var.canal_diario
+        }
+        env {
           name  = "JANELA_DIAS"
           value = tostring(var.janela_dias)
         }
@@ -182,6 +210,96 @@ resource "google_cloud_run_v2_job" "job" {
     google_secret_manager_secret_iam_member.slack,
     google_secret_manager_secret_iam_member.github,
   ]
+}
+
+# ---------------------------------------------------------------------------
+# Servico de eventos: so a correcao do TOEFL em tempo real. Mesma imagem do job,
+# entrypoint diferente. Publico (o Slack precisa alcancar) e protegido pela
+# verificacao de assinatura no codigo. cpu_idle=false porque a correcao roda numa
+# thread depois do ack — sem isso o Cloud Run corta a CPU apos a resposta.
+# min_instance_count=0 mantem o scale-to-zero: nada rodando 24h.
+# ---------------------------------------------------------------------------
+
+resource "google_cloud_run_v2_service" "eventos" {
+  name                = "${local.nome}-eventos"
+  location            = var.region
+  deletion_protection = false
+
+  template {
+    service_account = google_service_account.job.email
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 4
+    }
+
+    containers {
+      image   = local.imagem
+      command = ["python"]
+      args    = ["eventos.py"]
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+        cpu_idle          = false
+        startup_cpu_boost = true
+      }
+
+      env {
+        name  = "TZ"
+        value = "America/Sao_Paulo"
+      }
+      env {
+        name  = "GCP_PROJECT"
+        value = var.project_id
+      }
+      env {
+        name  = "GCP_LOCATION"
+        value = var.region
+      }
+      env {
+        name  = "GEMINI_MODEL"
+        value = var.gemini_model
+      }
+      env {
+        name  = "CANAL_TOEFL"
+        value = var.canal_toefl
+      }
+      env {
+        name = "SLACK_BOT_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.slack.secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "SLACK_SIGNING_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.signing.secret_id
+            version = "latest"
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_secret_manager_secret_iam_member.slack,
+    google_secret_manager_secret_iam_member.signing,
+  ]
+}
+
+# o Slack nao autentica por IAM; a assinatura no codigo e a protecao
+resource "google_cloud_run_v2_service_iam_member" "eventos_publico" {
+  name     = google_cloud_run_v2_service.eventos.name
+  location = google_cloud_run_v2_service.eventos.location
+  role     = "roles/run.invoker"
+  member   = "allUsers"
 }
 
 # ---------------------------------------------------------------------------

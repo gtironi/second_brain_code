@@ -20,6 +20,9 @@ class Config:
     gcp_location: str
     modelo: str
     canal_inbox: str  # canal onde o LLM decide o projeto, ex.: "ideias-soltas"
+    canal_toefl: str  # canal de estudo; nao vira nota, tem correcao em tempo real
+    canal_diario: str  # canal de registro diario; vira append em atividades/YYYY-MM.md
+    hora_toefl: int  # hora a partir da qual a tarefa do dia pode ser enviada
     janela_dias: int  # ate quantos dias pra tras varrer o historico
 
     @staticmethod
@@ -32,5 +35,8 @@ class Config:
             gcp_location=os.getenv("GCP_LOCATION", "us-central1"),
             modelo=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
             canal_inbox=os.getenv("CANAL_INBOX", "notas_gerais"),
+            canal_toefl=os.getenv("CANAL_TOEFL", "toefl"),
+            canal_diario=os.getenv("CANAL_DIARIO", "diario"),
+            hora_toefl=int(os.getenv("HORA_TOEFL", "9")),
             janela_dias=int(os.getenv("JANELA_DIAS", "7")),
         )

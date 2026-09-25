@@ -60,5 +60,10 @@ Executar "apontando o job pro digest novo" {
     gcloud run jobs update $job --image $imagem --region $regiao
 }
 
+$servico = terraform -chdir="$infra" output -raw servico_eventos
+Executar "apontando o servico de eventos pro digest novo" {
+    gcloud run services update $servico --image $imagem --region $regiao
+}
+
 Write-Host "`nPronto." -ForegroundColor Green
 terraform -chdir="$infra" output

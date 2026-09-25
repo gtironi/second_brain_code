@@ -88,6 +88,28 @@ mais um `#notas_gerais`. Em cada canal: `/invite @segundo-cerebro`.
 > O bot só enxerga canal em que foi convidado. Canal sem convite é invisível pra ele — o
 > que é uma forma barata de ter canal privado que o sistema ignora.
 
+**Canais especiais** (não viram pasta de projeto):
+
+- `#toefl` — estudo. Todo dia útil chega uma tarefa (fala/e-mail/redação); você responde
+  **na thread da própria mensagem** e a correção volta na hora. Quarta é revisão, quinta
+  é folga.
+- `#diario` — você manda um áudio por dia contando o que fez; vira bullets em
+  `atividades/YYYY-MM.md` (um arquivo por mês).
+
+Crie os dois e faça `/invite @segundo-cerebro` em cada um.
+
+### Event Subscriptions (correção do TOEFL em tempo real)
+
+Depois do primeiro deploy, pegue a URL do serviço (output `url_eventos`) e em
+<https://api.slack.com/apps> → *Event Subscriptions*:
+
+1. Ligue **Enable Events**.
+2. **Request URL**: `https://<url_eventos>/slack/eventos` (o Slack valida na hora).
+3. Em **Subscribe to bot events**, adicione `message.channels` (e `message.groups` se o
+   `#toefl` for privado).
+4. Em *Basic Information* → **App Credentials**, copie o **Signing Secret** e coloque em
+   `slack_signing_secret` no `terraform.tfvars`; rode `.\deploy.ps1` de novo.
+
 ### 3. GCP
 
 ```powershell
@@ -179,12 +201,15 @@ o `git diff` te mostra o que mudou quando o roteamento piorar.
 ```
 app/
   main.py      orquestração: clona, itera, comita, reage
-  slack.py     achar áudio pendente, baixar, reagir
-  llm.py       transcrever() e estruturar() no Gemini/Vertex
-  vault.py     git + geração do markdown
+  slack.py     achar áudio pendente, baixar, reagir, postar/ler thread
+  llm.py       transcrever(), estruturar() e gerar_texto() no Gemini/Vertex
+  vault.py     git + geração do markdown + atividades/YYYY-MM.md
   config.py    env vars
-  prompts/     os dois prompts, editáveis
-infra/         terraform: job, scheduler, secrets, registry, IAM
+  toefl.py     tarefa do dia, revisão e correção na thread
+  diario.py    áudio do #diario -> atividades/YYYY-MM.md
+  eventos.py   Cloud Run Service: webhook do Slack (correção em tempo real)
+  prompts/     os prompts, editáveis
+infra/         terraform: job, serviço de eventos, scheduler, secrets, registry, IAM
 deploy.ps1     build + apply
 ```
 

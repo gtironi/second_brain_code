@@ -67,6 +67,18 @@ No webhook, no database, no queue. Polling instead of push because nothing here 
 real-time — the job runs hourly, costs a few seconds of CPU when there's nothing new,
 and every state transition is a Slack reaction, auditable in the UI you already use.
 
+### Canais especiais
+
+Além de um canal por projeto, dois canais têm comportamento próprio:
+
+- **`#toefl`** — o job manda uma tarefa por dia (fala/e-mail/redação); a resposta vem na
+  thread e é corrigida **na hora** por um Cloud Run Service que recebe eventos do Slack
+  (escala a zero, só acorda quando chega mensagem). Quarta é a revisão da semana.
+- **`#diario`** — um áudio por dia vira bullets em `atividades/YYYY-MM.md`.
+
+Nenhum dos dois vira pasta de projeto: `#toefl` não ingere áudio no GitHub e `#diario`
+não gera nota por áudio.
+
 ## Setup
 
 Step-by-step: [SETUP.md](SETUP.md).

@@ -73,6 +73,15 @@ class LLM:
             erro = RuntimeError(f"transcricao vazia com {mime}")
         raise RuntimeError(f"nenhum mimetype funcionou ({mimetypes})") from erro
 
+    def gerar_texto(self, prompt: str, temperature: float = 0.3) -> str:
+        """Uma chamada crua, texto livre: tarefa/correcao/revisao do TOEFL e o diario."""
+        r = self.cliente.models.generate_content(
+            model=self.modelo,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=temperature),
+        )
+        return (r.text or "").strip()
+
     def estruturar(self, transcricao: str, canal: str, projeto: str | None,
                    indice: str) -> dict:
         """projeto=None significa 'decida voce' (audio caiu no canal de inbox)."""

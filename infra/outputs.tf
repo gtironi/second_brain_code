@@ -18,6 +18,16 @@ output "job" {
   description = "nome do Cloud Run Job"
 }
 
+output "servico_eventos" {
+  value       = google_cloud_run_v2_service.eventos.name
+  description = "nome do Cloud Run Service de eventos (usado pelo deploy.ps1)"
+}
+
+output "url_eventos" {
+  value       = google_cloud_run_v2_service.eventos.uri
+  description = "cole esta URL + /slack/eventos no Request URL da Slack Event Subscriptions"
+}
+
 output "rodar_agora" {
   value       = "gcloud run jobs execute ${google_cloud_run_v2_job.job.name} --region ${var.region} --project ${var.project_id}"
   description = "disparo manual, sem esperar o cron"
