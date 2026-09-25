@@ -39,8 +39,10 @@ if ($Bootstrap) {
     }
 }
 
-$imagem = terraform -chdir="$infra" output -raw imagem
-if ($LASTEXITCODE -ne 0) { throw "nao consegui ler o output 'imagem' — rode com -Bootstrap" }
+# O apply com -target poda os outputs, entao lemos a tag direto da config.
+$imagem = ("local.imagem" | terraform -chdir="$infra" console) -replace '"', ''
+$imagem = $imagem.Trim()
+if (-not $imagem) { throw "nao consegui ler local.imagem" }
 Write-Host "imagem: $imagem"
 
 Executar "build + push (Cloud Build)" {

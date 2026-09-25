@@ -132,13 +132,28 @@ frequência — veja no Model Garden do Vertex AI, no console.
 
 ### 5. Deploy
 
+Windows (PowerShell) e Linux/macOS (bash) têm o script equivalente — use o da sua máquina:
+
 ```powershell
-.\deploy.ps1 -Bootstrap
+.\deploy.ps1 -Bootstrap     # Windows
 ```
 
-O `-Bootstrap` existe porque há um ovo-e-galinha: o Cloud Run Job não sobe sem imagem, e a
-imagem não sobe sem o Artifact Registry. Ele cria o registry, builda, e só então aplica o
-resto. Nos deploys seguintes, `.\deploy.ps1` sem flag.
+```bash
+./deploy.sh --bootstrap     # Linux/macOS
+```
+
+O bootstrap existe porque há um ovo-e-galinha: o Cloud Run Job/Service não sobe sem imagem,
+e a imagem não sobe sem o Artifact Registry. Ele cria o registry, builda, e só então aplica
+o resto. Nos deploys seguintes, rode sem flag (`.\deploy.ps1` / `./deploy.sh`).
+
+Pré-requisitos no Linux/macOS, se ainda não tiver:
+
+```bash
+brew install --cask google-cloud-sdk
+gcloud auth login
+gcloud auth application-default login   # o Terraform usa essas credenciais
+gcloud config set project SEU_PROJETO
+```
 
 ---
 
