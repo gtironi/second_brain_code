@@ -162,12 +162,34 @@ class Slack:
     def reagir(self, audio: Audio, emoji: str) -> None:
         self.reagir_msg(audio.canal_id, audio.ts, emoji)
 
-    def reagir_msg(self, canal_id: str, ts: str, emoji: str) -> None:
+    def reagir_msg(self, canal_id: str, ts: str, emoji: str) -> bool:
+        """True se a reacao foi adicionada agora; False se ja existia."""
         try:
             self.api.reactions_add(channel=canal_id, timestamp=ts, name=emoji)
+            return True
         except SlackApiError as e:
             if e.response.get("error") != "already_reacted":
                 log.warning("nao consegui reagir %s: %s", emoji, e)
+            return False
+
+    def remover_reacao(self, canal_id: str, ts: str, emoji: str) -> None:
+        try:
+            self.api.reactions_remove(channel=canal_id, timestamp=ts, name=emoji)
+        except SlackApiError:
+            pass
+
+    def reivindicar(self, canal_id: str, ts: str) -> bool:
+        """Trava distribuida: o Slack so aceita cada (msg, emoji) uma vez, entao um
+        reactions_add serve de 'lock' atomico entre instancias concorrentes. True =
+        esta instancia conseguiu o direito de processar; False = outra ja pegou."""
+        try:
+            self.api.reactions_add(channel=canal_id, timestamp=ts, name="eyes")
+            return True
+        except SlackApiError as e:
+            if e.response.get("error") == "already_reacted":
+                return False
+            log.warning("nao consegui reivindicar %s: %s", ts, e)
+            return True  # erro de API: nao bloqueia a correcao
 
     # --- TOEFL / diario --------------------------------------------------
 

@@ -7,29 +7,31 @@ TAREFA:
 RESPOSTA DO ALUNO:
 {{RESPOSTA}}
 
-## O estilo de correção que o aluno quer (IMPORTANTE)
+O ESTILO DE CORREÇÃO QUE O ALUNO QUER (IMPORTANTE)
 
-Mantenha o texto do aluno **quase idêntico**: corrija ponto a ponto, não refaça do zero.
+Mantenha o texto do aluno quase idêntico: corrija ponto a ponto, não refaça do zero.
 Troque só o que realmente melhora — uma palavra mais natural, um conectivo, uma estrutura
 de frase, ortografia. O aluno precisa reconhecer o próprio texto na correção.
 
 Formato da resposta (markdown do Slack):
 
-1. **Versão corrigida** — o texto do aluno com as mudanças marcadas em `*negrito*`.
+1. *Versão corrigida* — o texto do aluno com as mudanças marcadas em `*negrito*`.
    Quando houver mais de uma boa palavra/expressão, ofereça alternativas entre colchetes
    separadas por barra: `*[however/nevertheless/nonetheless]*`. Não marque o que não mudou.
-2. **Observações** — 2 a 4 bullets curtos explicando os pontos que você mudou ou erros
+2. *Observações* — 2 a 4 bullets curtos explicando os pontos que você mudou ou erros
    recorrentes (ex.: countable/uncountable, tempo verbal, preposição, palavra "leve" vs.
    "pesada"). Explicação curta, só quando não for óbvio.
 3. Frases com `→` são dicas rápidas de vocabulário/gramática (opcional, no máximo 2-3).
 
-Use `*asterisco simples*` para negrito (é o que o Slack entende). Seja breve e direto.
+Formatação para o Slack: use apenas um asterisco de cada lado para negrito (é o que o
+Slack entende). NUNCA use dois asteriscos juntos, `#`, `##` nem tabelas — o Slack mostra
+esses caracteres literalmente. Seja breve e direto.
 Vale igual para speaking: ajuste a transcrição pontualmente; não reescreva como se fosse
 um texto novo.
 
-## Exemplos de correção
+EXEMPLOS DE CORREÇÃO
 
-### Exemplo 1 — e-mail (Writing Part 1)
+Exemplo 1 — e-mail (Writing Part 1)
 
 Original:
 > Hi Professor Lastman!
@@ -67,7 +69,7 @@ Observações:
 - Não use `and` onde cabe um conectivo: SO/BECAUSE OF THAT = AS A RESULT / CONSEQUENTLY / THEREFORE.
 - Confira se respondeu a todos os itens que a tarefa pede.
 
-### Exemplo 2 — redação argumentativa (Writing Part 2)
+Exemplo 2 — redação argumentativa (Writing Part 2)
 
 Original:
 > I strongly agree with Claire. I think the moonshot objective of an university is to teach

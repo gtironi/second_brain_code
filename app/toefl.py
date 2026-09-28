@@ -18,9 +18,33 @@ PROMPTS = Path(__file__).parent / "prompts"
 # weekday() do Python: seg=0 ... dom=6. Sex..Ter = 5 tarefas; qua = revisao; qui = nada.
 ACOES = {4: "speaking", 5: "email", 6: "speaking", 0: "essay", 1: "speaking", 2: "revisao"}
 
+# prompt de correcao por tipo de tarefa; o generico e so fallback
+CORRIGIR = {
+    "speaking": "toefl_corrigir_speaking",
+    "email": "toefl_corrigir_email",
+    "essay": "toefl_corrigir_essay",
+}
+
+# marcadores fortes do formato oficial de cada tarefa (a correcao nao sabe o tipo de
+# antemao: o servico de eventos so recebe o texto da thread)
+MARCADORES = {
+    "email": ("write an email", "write your email", "an email to"),
+    "essay": ("academic discussion", "write a post", "your post should",
+              "professor has posted", "student 1:"),
+    "speaking": ("preparation time", "response time", "45 seconds"),
+}
+
 
 def acao_do_dia(quando: datetime) -> str | None:
     return ACOES.get(quando.weekday())
+
+
+def tipo_da_tarefa(texto: str) -> str | None:
+    t = (texto or "").lower()
+    for tipo, marcas in MARCADORES.items():
+        if any(m in t for m in marcas):
+            return tipo
+    return None
 
 
 def executar(sl, v, llm, cfg, agora: datetime) -> bool:
@@ -63,24 +87,30 @@ def executar(sl, v, llm, cfg, agora: datetime) -> bool:
 def corrigir(sl, llm, canal: str, evento: dict) -> None:
     """Corrige uma resposta do usuario (texto ou audio) e responde na thread."""
     ts = evento["ts"]
-    if sl.ja_marcado(canal, ts):  # retry do Slack apos a correcao ja feita
+    if sl.ja_marcado(canal, ts):  # ja corrigido antes
         return
-    thread = evento.get("thread_ts") or ts
-    tarefa = sl.mensagem(canal, thread) or {}
+    if not sl.reivindicar(canal, ts):  # retry/entrega duplicada do Slack
+        return
+    try:
+        thread = evento.get("thread_ts") or ts
+        tarefa = sl.mensagem(canal, thread) or {}
 
-    arquivos = [f for f in (evento.get("files") or [])
-                if (f.get("mimetype") or "").startswith("audio/")]
-    if arquivos:
-        url = arquivos[0].get("url_private_download") or arquivos[0]["url_private"]
-        mime = arquivos[0]["mimetype"]
-        resposta = llm.transcrever(sl.baixar_url(url), MIME_GEMINI.get(mime, [mime]))
-    else:
-        resposta = evento.get("text", "")
+        arquivos = [f for f in (evento.get("files") or [])
+                    if (f.get("mimetype") or "").startswith("audio/")]
+        if arquivos:
+            url = arquivos[0].get("url_private_download") or arquivos[0]["url_private"]
+            mime = arquivos[0]["mimetype"]
+            resposta = llm.transcrever(sl.baixar_url(url), MIME_GEMINI.get(mime, [mime]))
+        else:
+            resposta = evento.get("text", "")
 
-    prompt = (_prompt("toefl_corrigir")
-              .replace("{{TAREFA}}", tarefa.get("text", ""))
-              .replace("{{RESPOSTA}}", resposta))
-    sl.postar(canal, llm.gerar_texto(prompt, temperature=0.2), thread_ts=thread)
+        prompt = (_prompt(CORRIGIR.get(tipo_da_tarefa(tarefa.get("text", "")),
+                                       "toefl_corrigir"))
+                  .replace("{{TAREFA}}", tarefa.get("text", ""))
+                  .replace("{{RESPOSTA}}", resposta))
+        sl.postar(canal, llm.gerar_texto(prompt, temperature=0.2), thread_ts=thread)
+    finally:
+        sl.remover_reacao(canal, ts, "eyes")
     sl.reagir_msg(canal, ts, "white_check_mark")
 
 

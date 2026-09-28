@@ -66,6 +66,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"challenge": dados["challenge"]})
             return
 
+        # o Slack reenvia o evento se nao recebe 200 em 3s (cold start faz isso). A
+        # primeira entrega ainda processa; ignorar o retry evita corrigir duas vezes.
+        if self.headers.get("X-Slack-Retry-Num"):
+            self._json({"ok": True})
+            return
+
         evento = dados.get("event") or {}
         if (evento.get("type") == "message"
                 and evento.get("subtype") in (None, "file_share")
