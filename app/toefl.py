@@ -97,18 +97,25 @@ def corrigir(sl, llm, canal: str, evento: dict) -> None:
 
         arquivos = [f for f in (evento.get("files") or [])
                     if (f.get("mimetype") or "").startswith("audio/")]
+        prompt = (
+            _prompt(CORRIGIR.get(tipo_da_tarefa(tarefa.get("text", "")), "toefl_corrigir"))
+            .replace("{{TAREFA}}", tarefa.get("text", ""))
+        )
         if arquivos:
-            url = arquivos[0].get("url_private_download") or arquivos[0]["url_private"]
-            mime = arquivos[0]["mimetype"]
-            resposta = llm.transcrever(sl.baixar_url(url), MIME_GEMINI.get(mime, [mime]))
+            arquivo = arquivos[0]
+            url = arquivo.get("url_private_download") or arquivo["url_private"]
+            mime = arquivo["mimetype"]
+            prompt = prompt.replace(
+                "{{RESPOSTA}}",
+                "A resposta do aluno está no áudio anexado. Ouça o áudio com atenção e corrija.",
+            )
+            correcao = llm.corrigir_audio(
+                prompt, sl.baixar_url(url), MIME_GEMINI.get(mime, [mime])
+            )
         else:
-            resposta = evento.get("text", "")
-
-        prompt = (_prompt(CORRIGIR.get(tipo_da_tarefa(tarefa.get("text", "")),
-                                       "toefl_corrigir"))
-                  .replace("{{TAREFA}}", tarefa.get("text", ""))
-                  .replace("{{RESPOSTA}}", resposta))
-        sl.postar(canal, llm.gerar_texto(prompt, temperature=0.2), thread_ts=thread)
+            prompt = prompt.replace("{{RESPOSTA}}", evento.get("text", ""))
+            correcao = llm.gerar_texto(prompt, temperature=0.2)
+        sl.postar(canal, correcao, thread_ts=thread)
     finally:
         sl.remover_reacao(canal, ts, "eyes")
     sl.reagir_msg(canal, ts, "white_check_mark")

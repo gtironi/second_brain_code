@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import base64
 import logging
+from pathlib import Path
 
 import google.auth
 from google.auth.transport.requests import AuthorizedSession
 
 log = logging.getLogger(__name__)
+
+PROMPTS = Path(__file__).parent / "prompts"
 
 # Precos de lista por 1M de tokens (USD), usados so para a estimativa de custo.
 PRECOS_USD_POR_1M = {
@@ -136,32 +139,51 @@ class LLM:
         self.usado["custo_brl"] += brl
         return texto
 
+    def _audio_parts(self, audio: bytes, mimetypes: list[str] | None, prompt: str) -> list[dict]:
+        mime = (mimetypes or ["audio/mp4"])[0]
+        return [
+            {"inline_data": {
+                "mime_type": mime,
+                "data": base64.b64encode(audio).decode(),
+            }},
+            {"text": prompt},
+        ]
+
     def transcrever(self, audio: bytes, mimetypes: list[str] | None = None) -> str:
-        """Transcreve o audio literalmente, sem segunda chamada de analise."""
-        candidates = mimetypes or ["audio/mp4", "audio/m4a", "audio/aac"]
-        ultimo_erro: Exception | None = None
-        for mime in candidates:
-            try:
-                payload_parts = [
-                    {"inline_data": {
-                        "mime_type": mime,
-                        "data": base64.b64encode(audio).decode(),
-                    }},
-                    {"text": PROMPT_TRANSCRICAO},
-                ]
-                texto = self._gerar(payload_parts, temperature=0.0, max_output_tokens=8192)
-                if texto:
-                    self.usado["audios"] += 1
-                    return texto
-                ultimo_erro = RuntimeError(f"Gemini devolveu transcricao vazia com {mime}")
-            except TetoExcedido:
-                raise
-            except Exception as erro:
-                ultimo_erro = erro
-                log.warning("Gemini recusou %s: %s", mime, erro)
-        raise RuntimeError(f"nenhum mimetype funcionou ({candidates})") from ultimo_erro
+        """Transcreve o audio literalmente. Exatamente 1 chamada por audio."""
+        texto = self._gerar(
+            self._audio_parts(audio, mimetypes, PROMPT_TRANSCRICAO),
+            temperature=0.0, max_output_tokens=8192,
+        )
+        if not texto:
+            raise RuntimeError("Gemini devolveu transcricao vazia")
+        self.usado["audios"] += 1
+        return texto
+
+    def formatar_diario(self, audio: bytes, mimetypes: list[str] | None = None) -> str:
+        """#diario: audio -> bullets do diario em UMA unica chamada (sem transcrever antes)."""
+        prompt = (PROMPTS / "diario.md").read_text(encoding="utf-8")
+        texto = self._gerar(
+            self._audio_parts(audio, mimetypes, prompt),
+            temperature=0.3, max_output_tokens=2048,
+        )
+        if not texto:
+            raise RuntimeError("Gemini devolveu diario vazio")
+        self.usado["audios"] += 1
+        return texto
+
+    def corrigir_audio(self, prompt: str, audio: bytes, mimetypes: list[str] | None = None) -> str:
+        """TOEFL: audio de resposta -> correcao em UMA unica chamada."""
+        texto = self._gerar(
+            self._audio_parts(audio, mimetypes, prompt),
+            temperature=0.2, max_output_tokens=4096,
+        )
+        if not texto:
+            raise RuntimeError("Gemini devolveu correcao vazia")
+        self.usado["audios"] += 1
+        return texto
 
     def gerar_texto(self, prompt: str, temperature: float = 0.3) -> str:
-        """Chamada de texto (TOEFL: tarefa/correcao/revisao). Sem thinking."""
+        """Chamada de texto (TOEFL: tarefa/revisao/resposta escrita). Sem thinking."""
         return self._gerar([{"text": prompt}], temperature=temperature,
                            max_output_tokens=4000)
