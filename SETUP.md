@@ -127,8 +127,9 @@ Copy-Item infra\terraform.tfvars.example infra\terraform.tfvars
 notepad infra\terraform.tfvars
 ```
 
-Confirme o `gemini_model`: o ID do Flash mais recente disponível na sua região muda com
-frequência — veja no Model Garden do Vertex AI, no console.
+Confirme o `deepseek_model` (padrão `deepseek-flash`) e coloque a chave em
+`deepseek_api_key` no `terraform.tfvars` (ou no Secret Manager, secret
+`segundo-cerebro-deepseek`).
 
 ### 5. Deploy
 
@@ -196,9 +197,9 @@ gcloud auth application-default login
 gcloud auth application-default set-quota-project SEU_PROJETO
 
 $env:SLACK_BOT_TOKEN = "xoxb-..."
-$env:GITHUB_REPO     = "gustavo/segundo-cerebro-vault"
+$env:GITHUB_REPO     = "gtironi/segundo-cerebro"
 $env:GITHUB_PAT      = "github_pat_..."
-$env:GCP_PROJECT     = "SEU_PROJETO"
+$env:DEEPSEEK_API_KEY = "sk-..."
 
 python app\main.py --dry-run
 ```
@@ -206,6 +207,17 @@ python app\main.py --dry-run
 `--dry-run` processa de verdade (baixa, transcreve, estrutura) e **imprime o markdown na
 tela**, sem commitar nada e sem marcar nada no Slack. Rode, leia a saída, ajuste
 `app/prompts/estruturar.md`, repita.
+
+Variáveis relevantes no deploy:
+
+- `DEEPSEEK_API_KEY` — secret `segundo-cerebro-deepseek` no Secret Manager
+- `DEEPSEEK_MODEL` (padrão `deepseek-flash`)
+- `DEEPSEEK_REASONING_EFFORT` (padrão `low`)
+- `TETO_TOKENS_MES` (padrão `50000000`) — teto mensal de tokens; o contador mora em
+  `estado/uso.json` no vault
+- `MAX_AUDIOS_DIA` (padrão `10`) e `MAX_AUDIOS_RUN` (padrão `25`) — disjuntores de
+  volume; se dispararem, o job grava `estado/bloqueio.json` no vault e para até você
+  apagar esse arquivo
 
 Os prompts são arquivos `.md` soltos de propósito: você mexe neles sem rebuildar imagem, e
 o `git diff` te mostra o que mudou quando o roteamento piorar.
@@ -238,7 +250,8 @@ deploy.ps1     build + apply
 | `Slack devolveu HTML` ao baixar | falta o escopo `files:read`, ou o app não foi reinstalado depois de adicionar escopo |
 | bot não vê nenhum canal | faltou `/invite @segundo-cerebro` |
 | `mimetype nao mapeado` no log | formato de áudio novo — veja `MIME_GEMINI` em `app/slack.py` |
-| Gemini recusa o áudio | `mimes_gemini` já tenta `audio/aac` e `audio/mp4`; se os dois falharem, a saída é `ffmpeg` no Dockerfile convertendo pra `.ogg` antes |
+| DeepSeek ASR recusa o áudio | o `llm.py` já converte com ffmpeg pra WAV 16-bit PCM mono 16k; veja se o ffmpeg está na imagem/container |
+| DeepSeek devolve JSON inválido | veja o log; o schema exigido está em `app/llm.py` |
 | `git push` falha | PAT expirou, ou não tem `Contents: write` |
 | roteamento do `#notas_gerais` ruim | os `README.md` dos projetos estão fracos — é lá que se conserta |
 | áudio grande falha | ~20MB é o teto do request inline (uns 20–40 min de voz) |

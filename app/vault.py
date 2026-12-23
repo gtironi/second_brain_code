@@ -20,6 +20,8 @@ log = logging.getLogger(__name__)
 
 INBOX = "inbox"
 ESTADO_PROCESSADOS = "estado/processados.json"
+ESTADO_USO = "estado/uso.json"
+ESTADO_BLOQUEIO = "estado/bloqueio.json"
 SLACK_FILE_RE = re.compile(r"/files/[^/]+/([A-Z0-9]+)(?:/|$)")
 
 
@@ -158,6 +160,32 @@ class Vault:
             "processado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         self.escrever_json(ESTADO_PROCESSADOS, estado)
+
+    # --- teto de uso e disjuntor -----------------------------------------
+
+    def ler_uso(self) -> dict:
+        return self.ler_json(ESTADO_USO, {"meses": {}})
+
+    def salvar_uso(self, uso: dict) -> Path:
+        return self.escrever_json(ESTADO_USO, uso)
+
+    def bloqueio(self) -> dict | None:
+        return self.ler_json(ESTADO_BLOQUEIO, {}) or None
+
+    def bloquear(self, motivo: str) -> Path:
+        return self.escrever_json(ESTADO_BLOQUEIO, {
+            "motivo": motivo,
+            "em": datetime.now().astimezone().isoformat(timespec="seconds"),
+        })
+
+    def contagem_por_dia(self) -> dict[str, int]:
+        estado = self.ler_json(ESTADO_PROCESSADOS, {})
+        saida: dict[str, int] = {}
+        for info in (estado.get("audio") or {}).values():
+            dia = str((info or {}).get("processado_em") or "")[:10]
+            if dia:
+                saida[dia] = saida.get(dia, 0) + 1
+        return saida
 
     def anexar_diario(self, mes: str, dia: str, bullets: list[str]) -> Path:
         """Um arquivo por mes (atividades/YYYY-MM.md), com uma secao por dia."""

@@ -56,8 +56,8 @@ spent writing them down.
   Cloud Run Job  ◀── Cloud Scheduler (hourly)
         │
         │  0) estado/processados.json no vault já tem o file ID? pula (0 LLM)
-        │  1) audio  → Gemini Flash → verbatim transcript
-        │  2) text   → Gemini Flash → structured JSON (cleanup, routing, actions)
+        │  1) audio  → DeepSeek ASR (ffmpeg → WAV 16k) → verbatim transcript
+        │  2) text   → DeepSeek Flash → structured JSON (cleanup, routing, actions)
         ▼
   GitHub (vault) ──► Obsidian Git ──► phone & desktop
         │
@@ -96,7 +96,7 @@ Step-by-step: [SETUP.md](SETUP.md).
 ## Stack
 
 - **Slack** — capture surface. One channel = one project.
-- **Gemini (via Vertex AI)** — transcription + structuring, two calls, one model.
+- **DeepSeek Flash** — transcrição via ASR (`/v1/tools/asr`, áudio convertido com ffmpeg) e estruturação via `deepseek-flash` (reasoning baixo).
 - **Cloud Run Jobs + Cloud Scheduler** — the only compute, scale-to-zero, hourly.
 - **GitHub + Obsidian Git** — the vault: versioned, synced to every device, plain
   Markdown.

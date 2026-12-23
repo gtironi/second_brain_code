@@ -2,15 +2,18 @@
 
 project_id      = "meu-projeto-gcp"
 region          = "us-central1"
-github_repo     = "gustavo/segundo-cerebro-vault"
+github_repo     = "gtironi/segundo-cerebro"
 github_pat      = "github_pat_..."
 slack_bot_token = "xoxb-..."
 slack_signing_secret = "..."
+deepseek_api_key = "sk-..."
 
 # opcionais
-# cron         = "0 8-23 * * *"
-# canal_inbox  = "notas_gerais"
-# canal_toefl  = "toefl"
-# canal_diario = "diario"
-# gemini_model = "gemini-2.5-flash"
-# janela_dias  = 7
+# cron                      = "0 8-23 * * *"
+# canal_inbox               = "notas_gerais"
+# canal_toefl               = "toefl"
+# canal_diario              = "diario"
+# deepseek_model            = "deepseek-flash"
+# deepseek_reasoning_effort = "low"
+# teto_tokens_mes           = 50000000
+# janela_dias               = 7

@@ -25,7 +25,6 @@ resource "google_project_service" "apis" {
     "run.googleapis.com",
     "cloudscheduler.googleapis.com",
     "secretmanager.googleapis.com",
-    "aiplatform.googleapis.com",
     "artifactregistry.googleapis.com",
     "cloudbuild.googleapis.com",
     "iamcredentials.googleapis.com",
@@ -45,15 +44,9 @@ resource "google_service_account" "job" {
   depends_on   = [google_project_service.apis]
 }
 
-resource "google_project_iam_member" "vertex" {
-  project = var.project_id
-  role    = "roles/aiplatform.user"
-  member  = "serviceAccount:${google_service_account.job.email}"
-}
-
 # ---------------------------------------------------------------------------
-# Segredos: os dois unicos do sistema. O Gemini nao precisa de chave — a SA
-# autentica no Vertex por IAM.
+# Segredos: GitHub, Slack e DeepSeek. O modelo nao usa mais Vertex/Gemini:
+# transcricao e texto vao para a API do DeepSeek com a chave abaixo.
 # ---------------------------------------------------------------------------
 
 resource "google_secret_manager_secret" "slack" {
@@ -114,6 +107,25 @@ resource "google_secret_manager_secret_iam_member" "signing" {
   member    = "serviceAccount:${google_service_account.job.email}"
 }
 
+resource "google_secret_manager_secret" "deepseek" {
+  secret_id = "${local.nome}-deepseek"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_secret_manager_secret_version" "deepseek" {
+  secret      = google_secret_manager_secret.deepseek.id
+  secret_data = var.deepseek_api_key
+}
+
+resource "google_secret_manager_secret_iam_member" "deepseek" {
+  secret_id = google_secret_manager_secret.deepseek.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.job.email}"
+}
+
 # ---------------------------------------------------------------------------
 # Imagem e job
 # ---------------------------------------------------------------------------
@@ -153,16 +165,25 @@ resource "google_cloud_run_v2_job" "job" {
           value = "America/Sao_Paulo"
         }
         env {
-          name  = "GCP_PROJECT"
-          value = var.project_id
+          name  = "DEEPSEEK_MODEL"
+          value = var.deepseek_model
         }
         env {
-          name  = "GCP_LOCATION"
-          value = var.region
+          name  = "DEEPSEEK_REASONING_EFFORT"
+          value = var.deepseek_reasoning_effort
         }
         env {
-          name  = "GEMINI_MODEL"
-          value = var.gemini_model
+          name  = "TETO_TOKENS_MES"
+          value = tostring(var.teto_tokens_mes)
+        }
+        env {
+          name = "DEEPSEEK_API_KEY"
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.deepseek.secret_id
+              version = "latest"
+            }
+          }
         }
         env {
           name  = "GITHUB_REPO"
@@ -209,6 +230,7 @@ resource "google_cloud_run_v2_job" "job" {
   depends_on = [
     google_secret_manager_secret_iam_member.slack,
     google_secret_manager_secret_iam_member.github,
+    google_secret_manager_secret_iam_member.deepseek,
   ]
 }
 
@@ -252,16 +274,21 @@ resource "google_cloud_run_v2_service" "eventos" {
         value = "America/Sao_Paulo"
       }
       env {
-        name  = "GCP_PROJECT"
-        value = var.project_id
+        name  = "DEEPSEEK_MODEL"
+        value = var.deepseek_model
       }
       env {
-        name  = "GCP_LOCATION"
-        value = var.region
+        name  = "DEEPSEEK_REASONING_EFFORT"
+        value = var.deepseek_reasoning_effort
       }
       env {
-        name  = "GEMINI_MODEL"
-        value = var.gemini_model
+        name = "DEEPSEEK_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.deepseek.secret_id
+            version = "latest"
+          }
+        }
       }
       env {
         name  = "CANAL_TOEFL"
@@ -291,6 +318,7 @@ resource "google_cloud_run_v2_service" "eventos" {
   depends_on = [
     google_secret_manager_secret_iam_member.slack,
     google_secret_manager_secret_iam_member.signing,
+    google_secret_manager_secret_iam_member.deepseek,
   ]
 }
 

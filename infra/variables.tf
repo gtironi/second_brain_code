@@ -56,10 +56,28 @@ variable "canal_diario" {
   description = "canal de registro diario; audio vira append em atividades/YYYY-MM.md"
 }
 
-variable "gemini_model" {
+variable "deepseek_api_key" {
   type        = string
-  default     = "gemini-2.5-flash"
-  description = "confirme o Flash mais recente disponivel na sua regiao antes do apply"
+  sensitive   = true
+  description = "chave da API do DeepSeek (plataforma, sk-...) usada pelo ASR e pelo deepseek-flash"
+}
+
+variable "deepseek_model" {
+  type        = string
+  default     = "deepseek-flash"
+  description = "modelo de texto do DeepSeek"
+}
+
+variable "deepseek_reasoning_effort" {
+  type        = string
+  default     = "low"
+  description = "esforco de reasoning do deepseek-flash (low/medium/high)"
+}
+
+variable "teto_tokens_mes" {
+  type        = number
+  default     = 50000000
+  description = "teto mensal de tokens do DeepSeek; acima disso o job para sem chamar o LLM"
 }
 
 variable "janela_dias" {
