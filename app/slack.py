@@ -47,6 +47,7 @@ MIME_GEMINI = {
 
 @dataclass
 class Audio:
+    file_id: str
     canal_id: str
     canal: str
     ts: str
@@ -98,11 +99,18 @@ class Slack:
             if not ts:
                 log.warning("audio %s sem mensagem associada, pulando", f["id"])
                 continue
+            # O ts_from do files.list nao e garantido (e as vezes volta arquivo
+            # antigo). Filtra de novo pela data da MENSAGEM: tambem e o que
+            # garante que nunca olhamos para mensagens que o Slack gratuito ja
+            # escondeu (mais de 90 dias), onde reacao nao e mais legivel.
+            if float(ts) < oldest:
+                continue
             if self.ja_marcado(canal_id, ts):
                 continue
 
             saida.append(
                 Audio(
+                    file_id=f["id"],
                     canal_id=canal_id,
                     canal=canal,
                     ts=ts,

@@ -19,6 +19,8 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 INBOX = "inbox"
+ESTADO_PROCESSADOS = "estado/processados.json"
+SLACK_FILE_RE = re.compile(r"/files/[^/]+/([A-Z0-9]+)(?:/|$)")
 
 
 class Vault:
@@ -114,6 +116,48 @@ class Vault:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
         return p
+
+    # --- idempotencia ----------------------------------------------------
+
+    def _notas(self):
+        for base in (self.raiz / INBOX, self.raiz / "projetos"):
+            if base.is_dir():
+                yield from base.rglob("*.md")
+
+    def ids_processados(self) -> set[str]:
+        """IDs de arquivos do Slack que ja viraram nota/diario.
+
+        Fonte de verdade: estado/processados.json commitado no proprio vault.
+        Fallback: frontmatter `slack: .../files/<user>/<ID>/...` das notas ja
+        existentes, entao mesmo um vault antigo (sem o JSON) nunca reprocessa.
+        """
+        estado = self.ler_json(ESTADO_PROCESSADOS, {})
+        ids = set((estado.get("audio") or {}).keys())
+        for p in self._notas():
+            try:
+                m = SLACK_FILE_RE.search(p.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            if m:
+                ids.add(m.group(1))
+        return ids
+
+    def registrar_processado(self, file_id: str, audio, destino: str) -> None:
+        """Grava o ID do arquivo do Slack no livro-caixa do vault.
+
+        Vai no mesmo commit da nota; se o push falhar nada e marcado. Se o
+        codigo/prompt mudar amanha, o ID continua igual e a nota nao repete.
+        """
+        estado = self.ler_json(ESTADO_PROCESSADOS, {"versao": 1, "audio": {}})
+        estado.setdefault("versao", 1)
+        estado.setdefault("audio", {})[file_id] = {
+            "ts": audio.ts,
+            "canal": audio.canal,
+            "arquivo": audio.nome,
+            "destino": destino,
+            "processado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        self.escrever_json(ESTADO_PROCESSADOS, estado)
 
     def anexar_diario(self, mes: str, dia: str, bullets: list[str]) -> Path:
         """Um arquivo por mes (atividades/YYYY-MM.md), com uma secao por dia."""

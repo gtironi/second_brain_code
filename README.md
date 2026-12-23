@@ -36,7 +36,7 @@ Once an hour, a small background job checks for new voice notes. Each one gets:
    sync straight into Obsidian on your phone or desktop.
 
 A ✅ reaction on the original voice message tells you it's done. No dashboard, no app,
-no database — the Slack message itself is the state.
+no database — the vault itself (Git) is the ledger of what was processed.
 
 ## The result
 
@@ -55,17 +55,27 @@ spent writing them down.
         ▼
   Cloud Run Job  ◀── Cloud Scheduler (hourly)
         │
+        │  0) estado/processados.json no vault já tem o file ID? pula (0 LLM)
         │  1) audio  → Gemini Flash → verbatim transcript
         │  2) text   → Gemini Flash → structured JSON (cleanup, routing, actions)
         ▼
   GitHub (vault) ──► Obsidian Git ──► phone & desktop
         │
-        └─ back to Slack: react ✅
+        └─ back to Slack: react ✅ (indicador visual, não é a fonte de verdade)
 ```
 
 No webhook, no database, no queue. Polling instead of push because nothing here needs
-real-time — the job runs hourly, costs a few seconds of CPU when there's nothing new,
-and every state transition is a Slack reaction, auditable in the UI you already use.
+real-time — the job runs hourly, costs a few seconds of CPU when there's nothing new.
+
+### Idempotência
+
+O estado de verdade mora no próprio vault: `estado/processados.json`, commitado junto
+com as notas, mapeando o **file ID do Slack** (estável, não o slug gerado pelo modelo)
+para o destino. O job consulta esse arquivo (e, como fallback, o `slack:` das notas já
+existentes) **antes de baixar ou chamar o LLM**. A reação ✅ é só feedback visual: o
+Slack gratuito esconde mensagens e reações depois de ~90 dias, então depender dela fazia
+áudio antigo ser reprocessado para sempre. Por isso a janela é limitada a 85 dias e o
+lookup é agnóstico de reação/estado efêmero do container.
 
 ### Canais especiais
 

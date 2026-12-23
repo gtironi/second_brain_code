@@ -26,7 +26,7 @@ import llm
 import slack
 import toefl
 import vault
-from config import Config
+from config import Config, JANELA_MAX_DIAS
 
 log = logging.getLogger("segundo-cerebro")
 
@@ -44,15 +44,35 @@ def main() -> int:
     sl = slack.Slack(cfg.slack_token)
 
     agora = datetime.now()
-    pendentes = sl.pendentes(cfg.janela_dias)
+    janela = min(cfg.janela_dias, JANELA_MAX_DIAS)
+    if cfg.janela_dias > JANELA_MAX_DIAS:
+        log.warning(
+            "JANELA_DIAS=%d limitada a %d: o Slack gratuito esconde mensagens/reacoes "
+            "depois de ~90 dias",
+            cfg.janela_dias, JANELA_MAX_DIAS,
+        )
+    pendentes_slack = sl.pendentes(janela)
     toefl_devido = (agora.hour >= cfg.hora_toefl and toefl.acao_do_dia(agora) is not None)
-    if not pendentes and not toefl_devido:
+    if not pendentes_slack and not toefl_devido:
         log.info("nada novo, ate a proxima")
         return 0
 
     tmp = Path(tempfile.mkdtemp(prefix="vault-"))
     v = vault.Vault(cfg.github_repo, cfg.github_pat, tmp)
     v.clonar()
+
+    # Idempotencia de verdade fica no vault (Git), nao na reacao do Slack
+    # (some depois de 90 dias) nem em memoria do job (some quando o container morre).
+    ja_processados = v.ids_processados()
+    pendentes = [a for a in pendentes_slack if a.file_id not in ja_processados]
+    if pendentes_slack and len(pendentes) < len(pendentes_slack):
+        log.info(
+            "%d audio(s) ja processado(s) no vault, ignorando sem chamar LLM",
+            len(pendentes_slack) - len(pendentes),
+        )
+    if not pendentes and not toefl_devido:
+        log.info("nada novo de verdade, ate a proxima")
+        return 0
 
     cerebro = llm.LLM(cfg.gcp_project, cfg.gcp_location, cfg.modelo)
     indice = v.indice()
@@ -68,12 +88,18 @@ def main() -> int:
         # o #toefl e corrigido em tempo real pelo servico de eventos, nunca vira nota
         if audio.canal == cfg.canal_toefl:
             continue
+        if audio.file_id in ja_processados:
+            continue
         try:
             if audio.canal == cfg.canal_diario:
                 if args.dry_run:
                     log.info("dry-run: diario %s ignorado", audio.nome)
                     continue
-                diario.processar(sl, v, cerebro, audio)
+                destino = diario.processar(sl, v, cerebro, audio)
+                v.registrar_processado(
+                    audio.file_id, audio, str(destino.relative_to(v.raiz))
+                )
+                ja_processados.add(audio.file_id)
                 processados.append(audio)
                 mudou = True
                 continue
@@ -97,9 +123,14 @@ def main() -> int:
                 print(f"\n{'=' * 70}\n{vault._markdown(dados, transcricao, _meta(audio))}")
                 continue
 
-            v.escrever_nota(dados, transcricao, _meta(audio))
+            caminho = v.escrever_nota(dados, transcricao, _meta(audio))
+            v.registrar_processado(
+                audio.file_id, audio, str(caminho.relative_to(v.raiz))
+            )
+            ja_processados.add(audio.file_id)
             processados.append(audio)
             projetos_tocados.add(dados["projeto"])
+            mudou = True
 
         except Exception:
             log.exception("falhou em %s", audio.nome)

@@ -3,6 +3,10 @@
 import os
 from dataclasses import dataclass
 
+# O Slack gratuito esconde mensagens (e as reacoes delas) depois de ~90 dias.
+# Passar disso faz o job tratar audio antigo como "sem ✅" para sempre.
+JANELA_MAX_DIAS = 85
+
 
 def _req(nome: str) -> str:
     v = os.getenv(nome)

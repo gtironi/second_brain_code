@@ -163,7 +163,8 @@ Grave o áudio no canal do projeto. Pronto, acabou o seu trabalho.
 
 De hora em hora (8h–23h) o job acorda. Se não tem áudio novo, gasta ~5 segundos e morre.
 
-**As reações são o painel de controle:**
+**As reações são o painel de controle visual** (a fonte de verdade de idempotência é
+`estado/processados.json` no vault):
 
 | Reação | Significado |
 |---|---|
@@ -171,7 +172,7 @@ De hora em hora (8h–23h) o job acorda. Se não tem áudio novo, gasta ~5 segun
 | ✅ | processado, a nota está no vault |
 | ❌ | deu erro — veja o log |
 
-Reagir ✅ **na mão** é como você diz "ignora esse áudio".
+Reagir ✅ **na mão** em um áudio novo (não presente no livro-caixa) faz o job ignorá-lo.
 
 ```powershell
 # não quero esperar o cron
