@@ -109,6 +109,33 @@ class Vault:
         log.info("nota escrita: %s", caminho.relative_to(self.raiz))
         return caminho
 
+    def escrever_transcricao(self, projeto: str | None, transcricao: str, meta: dict) -> Path:
+        """Escreve a nota com SO a transcricao (sem analise/resumo de LLM)."""
+        if projeto and projeto != INBOX and projeto in self.projetos():
+            pasta = self.raiz / "projetos" / projeto / "notas"
+            rotulo = projeto
+        else:
+            pasta = self.raiz / INBOX
+            rotulo = INBOX
+        pasta.mkdir(parents=True, exist_ok=True)
+        dia = datetime.fromtimestamp(float(meta["ts"])).strftime("%Y-%m-%d")
+        fid = meta.get("file_id") or _slug(meta.get("arquivo") or "audio")
+        caminho = pasta / f"{dia}-{_slug(fid)}.md"
+        quando = datetime.fromtimestamp(float(meta["ts"])).astimezone().isoformat(timespec="seconds")
+        fm = [
+            "---",
+            f"data: {quando}",
+            f"projeto: {rotulo}",
+            f"canal: {meta['canal']}",
+            f"audio: {_yaml(meta['arquivo'])}",
+            f"slack: {meta['permalink']}",
+            "---",
+            "",
+        ]
+        caminho.write_text("\n".join(fm) + transcricao.strip() + "\n", encoding="utf-8")
+        log.info("transcricao escrita: %s", caminho.relative_to(self.raiz))
+        return caminho
+
     def ler_json(self, rel: str, padrao: dict) -> dict:
         p = self.raiz / rel
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else padrao
@@ -167,7 +194,24 @@ class Vault:
         return self.ler_json(ESTADO_USO, {"meses": {}})
 
     def salvar_uso(self, uso: dict) -> Path:
-        return self.escrever_json(ESTADO_USO, uso)
+        p = self.escrever_json(ESTADO_USO, uso)
+        linhas = [
+            "# Uso e custo estimado — Segundo Cérebro",
+            "",
+            "Estimativa pelos precos de lista do Gemini, multiplicados pelo cambio configurado.",
+            "",
+            "| Mês | Áudios | Tokens áudio | Tokens texto in | Tokens out | USD | BRL |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        for mes in sorted((uso.get("meses") or {})):
+            r = uso["meses"][mes] or {}
+            linhas.append(
+                f"| {mes} | {int(r.get('audios') or 0)} | {int(r.get('audio_tokens') or 0)} | "
+                f"{int(r.get('text_input_tokens') or 0)} | {int(r.get('output_tokens') or 0)} | "
+                f"{float(r.get('custo_usd') or 0):.4f} | {float(r.get('custo_brl') or 0):.2f} |"
+            )
+        (self.raiz / "estado" / "uso.md").write_text("\n".join(linhas) + "\n", encoding="utf-8")
+        return p
 
     def bloqueio(self) -> dict | None:
         return self.ler_json(ESTADO_BLOQUEIO, {}) or None

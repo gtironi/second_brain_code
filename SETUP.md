@@ -127,9 +127,9 @@ Copy-Item infra\terraform.tfvars.example infra\terraform.tfvars
 notepad infra\terraform.tfvars
 ```
 
-Confirme o `deepseek_model` (padrão `deepseek-flash`) e coloque a chave em
-`deepseek_api_key` no `terraform.tfvars` (ou no Secret Manager, secret
-`segundo-cerebro-deepseek`).
+Confirme o `gemini_model` (padrão `gemini-2.5-flash-lite`) e `gcp_location` (padrão
+`global`). A transcrição roda via Vertex AI com a service account do job (IAM), sem
+API key do Gemini. O teto mensal estimado é `teto_custo_brl` (padrão R$ 20).
 
 ### 5. Deploy
 
@@ -199,22 +199,26 @@ gcloud auth application-default set-quota-project SEU_PROJETO
 $env:SLACK_BOT_TOKEN = "xoxb-..."
 $env:GITHUB_REPO     = "gtironi/segundo-cerebro"
 $env:GITHUB_PAT      = "github_pat_..."
-$env:DEEPSEEK_API_KEY = "sk-..."
+$env:GCP_PROJECT     = "SEU_PROJETO"
+$env:GCP_LOCATION    = "global"
+$env:GEMINI_MODEL    = "gemini-2.5-flash-lite"
 
 python app\main.py --dry-run
 ```
 
-`--dry-run` processa de verdade (baixa, transcreve, estrutura) e **imprime o markdown na
-tela**, sem commitar nada e sem marcar nada no Slack. Rode, leia a saída, ajuste
-`app/prompts/estruturar.md`, repita.
+`--dry-run` processa de verdade (baixa e transcreve) e **imprime o texto na tela**, sem
+commitar nada e sem marcar nada no Slack.
 
 Variáveis relevantes no deploy:
 
-- `DEEPSEEK_API_KEY` — secret `segundo-cerebro-deepseek` no Secret Manager
-- `DEEPSEEK_MODEL` (padrão `deepseek-flash`)
-- `DEEPSEEK_REASONING_EFFORT` (padrão `low`)
-- `TETO_TOKENS_MES` (padrão `50000000`) — teto mensal de tokens; o contador mora em
-  `estado/uso.json` no vault
+- `GCP_PROJECT`, `GCP_LOCATION` (padrão `global`)
+- `GEMINI_MODEL` (padrão `gemini-2.5-flash-lite`)
+- `TETO_CUSTO_BRL` (padrão `20.0`) — teto mensal estimado em reais; ao atingir, o job
+  grava `estado/bloqueio.json` no vault, avisa uma vez no Slack em `CANAL_ALERTA` e para
+  até você apagar o bloqueio/mexer no teto
+- `USD_BRL` (padrão `5.5`) — câmbio usado só na estimativa; tokens e custo ficam em
+  `estado/uso.json` e `estado/uso.md` no vault
+- `CANAL_ALERTA` (padrão `notas_gerais`)
 - `MAX_AUDIOS_DIA` (padrão `10`) e `MAX_AUDIOS_RUN` (padrão `25`) — disjuntores de
   volume; se dispararem, o job grava `estado/bloqueio.json` no vault e para até você
   apagar esse arquivo
@@ -230,7 +234,7 @@ o `git diff` te mostra o que mudou quando o roteamento piorar.
 app/
   main.py      orquestração: clona, itera, comita, reage
   slack.py     achar áudio pendente, baixar, reagir, postar/ler thread
-  llm.py       transcrever(), estruturar() e gerar_texto() no Gemini/Vertex
+  llm.py       transcrever() e gerar_texto() via Gemini Flash-Lite/Vertex (REST)
   vault.py     git + geração do markdown + atividades/YYYY-MM.md
   config.py    env vars
   toefl.py     tarefa do dia, revisão e correção na thread
@@ -250,10 +254,9 @@ deploy.ps1     build + apply
 | `Slack devolveu HTML` ao baixar | falta o escopo `files:read`, ou o app não foi reinstalado depois de adicionar escopo |
 | bot não vê nenhum canal | faltou `/invite @segundo-cerebro` |
 | `mimetype nao mapeado` no log | formato de áudio novo — veja `MIME_GEMINI` em `app/slack.py` |
-| DeepSeek ASR recusa o áudio | o `llm.py` já converte com ffmpeg pra WAV 16-bit PCM mono 16k; veja se o ffmpeg está na imagem/container |
-| DeepSeek devolve JSON inválido | veja o log; o schema exigido está em `app/llm.py` |
+| Gemini recusa o áudio | veja o log; o `llm.py` tenta os mimetypes em `MIME_GEMINI` |
+| job falha com `teto mensal` | R$ 20 (ou `TETO_CUSTO_BRL`) atingido: apague `estado/bloqueio.json` depois de autorizar |
 | `git push` falha | PAT expirou, ou não tem `Contents: write` |
-| roteamento do `#notas_gerais` ruim | os `README.md` dos projetos estão fracos — é lá que se conserta |
 | áudio grande falha | ~20MB é o teto do request inline (uns 20–40 min de voz) |
 
 O job sai com **exit code ≠ 0** quando alguma nota falha, então a execução aparece como

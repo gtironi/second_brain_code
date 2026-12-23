@@ -23,10 +23,9 @@ CANAL_TOEFL = os.getenv("CANAL_TOEFL", "toefl")
 
 _sl = slack_mod.Slack(os.environ["SLACK_BOT_TOKEN"])
 _llm = llm_mod.LLM(
-    os.environ["DEEPSEEK_API_KEY"],
-    os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-    os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
-    os.getenv("DEEPSEEK_REASONING_EFFORT", "low"),
+    os.environ["GCP_PROJECT"],
+    os.getenv("GCP_LOCATION", "global"),
+    os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
 )
 _canal_toefl: str | None = None
 

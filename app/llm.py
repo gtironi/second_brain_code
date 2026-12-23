@@ -1,202 +1,167 @@
-"""DeepSeek Flash: ASR + texto (sem Gemini/Vertex).
+"""Gemini Flash-Lite via Vertex AI (sem API key: IAM da service account do Cloud Run).
 
-Duas chamadas de proposito:
-  1. transcrever()  -> ffmpeg -> WAV 16-bit PCM mono 16k em blocos de 110s ->
-     POST https://api.deepseek.com/v1/tools/asr (limite do provedor: 120s/8MiB)
-  2. gerar_texto()/estruturar() -> POST /chat/completions no deepseek-flash,
-     thinking habilitado com reasoning_effort baixo (configuravel), JSON mode.
+So transcricao: manda o audio inline e pede o texto literal, sem analise/resumo.
+Usa thinkingBudget=0 no 2.5 Flash-Lite (ou thinkingLevel=MINIMAL no 3.5) para nao
+gastar tokens de saida com raciocinio.
 
-`self.usado` acumula tokens/ms de audio para o teto mensal do job.
+Tambem acumula tokens/estimativa de custo em `self.usado` para o teto mensal
+em reais (configurado em config.py / envs).
 """
 
 from __future__ import annotations
 
-import json
+import base64
 import logging
-import re
-import subprocess
-import tempfile
-from pathlib import Path
 
-import requests
+import google.auth
+from google.auth.transport.requests import AuthorizedSession
 
 log = logging.getLogger(__name__)
 
-BASE_PADRAO = "https://api.deepseek.com"
-MODELO_PADRAO = "deepseek-flash"
-PROMPTS = Path(__file__).parent / "prompts"
-
-ESQUEMA = {
-    "type": "object",
-    "properties": {
-        "projeto": {"type": "string"},
-        "confianca": {"type": "string", "enum": ["alta", "media", "baixa"]},
-        "justificativa": {"type": "string"},
-        "titulo": {"type": "string"},
-        "slug_arquivo": {"type": "string"},
-        "tipo": {
-            "type": "string",
-            "enum": ["ideia", "tarefa", "decisao", "contexto", "duvida"],
-        },
-        "tags": {"type": "array", "items": {"type": "string"}},
-        "resumo": {"type": "string"},
-        "texto_limpo": {"type": "string"},
-        "acoes": {"type": "array", "items": {"type": "string"}},
-        "pontos_obscuros": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": [
-        "projeto", "confianca", "justificativa", "titulo", "slug_arquivo",
-        "tipo", "tags", "resumo", "texto_limpo", "acoes", "pontos_obscuros",
-    ],
+# Precos de lista por 1M de tokens (USD), usados so para a estimativa de custo.
+PRECOS_USD_POR_1M = {
+    "gemini-2.5-flash-lite": {"audio_in": 0.30, "text_in": 0.10, "out": 0.40},
+    "gemini-3.1-flash-lite": {"audio_in": 0.50, "text_in": 0.50, "out": 1.50},
+    "gemini-3.5-flash-lite": {"audio_in": 0.30, "text_in": 0.30, "out": 2.50},
 }
+
+PROMPT_TRANSCRICAO = (
+    "Transcreva o audio a seguir em portugues do Brasil, literalmente, com pontuacao "
+    "normal. Nao resuma, nao corrija, nao analise e nao comente. "
+    "Responda somente com a transcricao."
+)
 
 
 class TetoExcedido(RuntimeError):
-    """Teto mensal de tokens atingido: nao faz mais chamadas."""
+    """Teto mensal de custo em reais atingido: nao faz mais chamadas."""
 
 
 class LLM:
-    def __init__(self, api_key: str, base_url: str = BASE_PADRAO,
-                 modelo: str = MODELO_PADRAO, reasoning_effort: str = "low",
-                 teto_restante_tokens: int | None = None):
-        if not api_key:
-            raise RuntimeError("DeepSeek API key vazia")
-        self._base = (base_url or BASE_PADRAO).rstrip("/")
-        self.modelo = modelo or MODELO_PADRAO
-        self.reasoning_effort = reasoning_effort or "low"
-        self._teto_restante = teto_restante_tokens
-        self._sessao = requests.Session()
-        self._sessao.headers.update({"Authorization": f"Bearer {api_key}"})
-        self.usado = {"entrada": 0, "saida": 0, "total": 0, "asr_ms": 0}
-
-    def _chat(self, payload: dict, timeout: int = 180) -> dict:
-        if self._teto_restante is not None and self.usado["total"] >= self._teto_restante:
-            raise TetoExcedido(
-                f"teto mensal de tokens atingido (usados nesta execucao: "
-                f"{self.usado['total']} / restante {self._teto_restante})"
-            )
-        r = self._sessao.post(f"{self._base}/chat/completions", json=payload, timeout=timeout)
-        if r.status_code != 200:
-            raise RuntimeError(f"DeepSeek chat HTTP {r.status_code}: {r.text[:300]}")
-        dados = r.json()
-        uso = dados.get("usage") or {}
-        entrada = int(uso.get("prompt_tokens") or uso.get("input_tokens") or 0)
-        saida = int(uso.get("completion_tokens") or uso.get("output_tokens") or 0)
-        total = int(uso.get("total_tokens") or entrada + saida)
-        self.usado["entrada"] += entrada
-        self.usado["saida"] += saida
-        self.usado["total"] += total
-        return dados
-
-    def _chat_payload(self, prompt: str, temperature: float, max_tokens: int) -> dict:
-        return {
-            "model": self.modelo,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "thinking": {"type": "enabled"},
-            "reasoning_effort": self.reasoning_effort,
-            "stream": False,
+    def __init__(self, projeto: str, localizacao: str, modelo: str,
+                 usd_brl: float = 5.5, teto_restante_brl: float | None = None):
+        self._projeto = projeto
+        self._localizacao = (localizacao or "global").strip()
+        self.modelo = modelo
+        self._usd_brl = float(usd_brl)
+        self._teto_restante_brl = teto_restante_brl
+        if self.modelo not in PRECOS_USD_POR_1M:
+            raise RuntimeError(f"modelo sem preco/estimativa cadastrado: {self.modelo}")
+        credenciais, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        self._sessao = AuthorizedSession(credenciais)
+        host = (
+            "aiplatform.googleapis.com"
+            if self._localizacao == "global"
+            else f"{self._localizacao}-aiplatform.googleapis.com"
+        )
+        self._url = (
+            f"https://{host}/v1/projects/{self._projeto}/locations/"
+            f"{self._localizacao}/publishers/google/models/{self.modelo}:generateContent"
+        )
+        self.usado = {
+            "audio_tokens": 0,
+            "text_input_tokens": 0,
+            "output_tokens": 0,
+            "chamadas": 0,
+            "audios": 0,
+            "custo_usd": 0.0,
+            "custo_brl": 0.0,
         }
 
-    def transcrever(self, audio: bytes, mimetypes: list[str] | None = None) -> str:
-        """Converte qualquer formato do Slack para WAV 16-bit PCM mono 16k e manda
-        ao ASR do DeepSeek. O ASR aceita no maximo 120s por request, entao o
-        ffmpeg ja quebra em blocos de 110s e a gente junta as transcricoes."""
-        with tempfile.TemporaryDirectory(prefix="asr-") as tmp:
-            tmpdir = Path(tmp)
-            origem = tmpdir / "audio.bin"
-            origem.write_bytes(audio)
-            proc = subprocess.run(
-                [
-                    "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                    "-i", str(origem), "-vn", "-ac", "1", "-ar", "16000",
-                    "-c:a", "pcm_s16le", "-f", "segment", "-segment_time", "110",
-                    "-reset_timestamps", "1", str(tmpdir / "chunk_%03d.wav"),
-                ],
-                capture_output=True, text=True, timeout=120,
+    def _custo(self, audio_tokens: int, text_input: int, output_tokens: int) -> tuple[float, float]:
+        p = PRECOS_USD_POR_1M[self.modelo]
+        usd = (
+            audio_tokens * p["audio_in"]
+            + text_input * p["text_in"]
+            + output_tokens * p["out"]
+        ) / 1_000_000
+        return usd, usd * self._usd_brl
+
+    def _checar_teto(self) -> None:
+        if self._teto_restante_brl is not None and self.usado["custo_brl"] >= self._teto_restante_brl:
+            raise TetoExcedido(
+                f"limite mensal de custo atingido (ja usado nesta execucao: "
+                f"R$ {self.usado['custo_brl']:.2f}; restante R$ {self._teto_restante_brl:.2f})"
             )
-            if proc.returncode != 0:
-                raise RuntimeError(f"ffmpeg falhou: {proc.stderr[:300]}")
-            partes = []
-            for chunk in sorted(tmpdir.glob("chunk_*.wav")):
-                with chunk.open("rb") as f:
-                    r = self._sessao.post(
-                        f"{self._base}/v1/tools/asr",
-                        files={"file": ("audio.wav", f, "audio/wav")},
-                        timeout=600,
-                    )
-                if r.status_code != 200:
-                    raise RuntimeError(f"DeepSeek ASR HTTP {r.status_code}: {r.text[:300]}")
-                dados = r.json()
-                self.usado["asr_ms"] += int(dados.get("duration_ms") or 0)
-                texto = (dados.get("text") or "").strip()
+
+    def _gerar(self, parts: list[dict], *, temperature: float = 0.0,
+               max_output_tokens: int = 8192, json_mode: bool = False) -> str:
+        self._checar_teto()
+        config: dict = {
+            "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
+        }
+        if self.modelo.startswith("gemini-3.5"):
+            config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        else:
+            config["thinkingConfig"] = {"thinkingBudget": 0}
+        if json_mode:
+            config["responseMimeType"] = "application/json"
+        payload = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": config,
+        }
+        r = self._sessao.post(self._url, json=payload, timeout=180)
+        if r.status_code != 200:
+            raise RuntimeError(f"Gemini HTTP {r.status_code}: {r.text[:500]}")
+        dados = r.json()
+        candidato = (dados.get("candidates") or [{}])[0]
+        texto = "".join(
+            p.get("text", "") for p in (candidato.get("content") or {}).get("parts", [])
+        ).strip()
+        um = dados.get("usageMetadata") or {}
+        prompt_tokens = int(um.get("promptTokenCount") or 0)
+        audio_tokens, text_input = 0, 0
+        for det in um.get("promptTokensDetails") or []:
+            n = int(det.get("tokenCount") or 0)
+            if str(det.get("modality") or "").upper() == "AUDIO":
+                audio_tokens += n
+            else:
+                text_input += n
+        if audio_tokens + text_input < prompt_tokens:
+            text_input += prompt_tokens - audio_tokens - text_input
+        output_tokens = int(um.get("candidatesTokenCount") or 0)
+        thoughts = int(um.get("thoughtsTokenCount") or 0)
+        if thoughts:
+            output_tokens += thoughts
+        if output_tokens == 0 and prompt_tokens:
+            output_tokens = max(0, int(um.get("totalTokenCount") or 0) - prompt_tokens)
+        usd, brl = self._custo(audio_tokens, text_input, output_tokens)
+        self.usado["audio_tokens"] += audio_tokens
+        self.usado["text_input_tokens"] += text_input
+        self.usado["output_tokens"] += output_tokens
+        self.usado["chamadas"] += 1
+        self.usado["custo_usd"] += usd
+        self.usado["custo_brl"] += brl
+        return texto
+
+    def transcrever(self, audio: bytes, mimetypes: list[str] | None = None) -> str:
+        """Transcreve o audio literalmente, sem segunda chamada de analise."""
+        candidates = mimetypes or ["audio/mp4", "audio/m4a", "audio/aac"]
+        ultimo_erro: Exception | None = None
+        for mime in candidates:
+            try:
+                payload_parts = [
+                    {"inline_data": {
+                        "mime_type": mime,
+                        "data": base64.b64encode(audio).decode(),
+                    }},
+                    {"text": PROMPT_TRANSCRICAO},
+                ]
+                texto = self._gerar(payload_parts, temperature=0.0, max_output_tokens=8192)
                 if texto:
-                    partes.append(texto)
-            transcricao = "\n".join(partes).strip()
-            if not transcricao:
-                raise RuntimeError("DeepSeek ASR devolveu transcricao vazia")
-            return transcricao
+                    self.usado["audios"] += 1
+                    return texto
+                ultimo_erro = RuntimeError(f"Gemini devolveu transcricao vazia com {mime}")
+            except TetoExcedido:
+                raise
+            except Exception as erro:
+                ultimo_erro = erro
+                log.warning("Gemini recusou %s: %s", mime, erro)
+        raise RuntimeError(f"nenhum mimetype funcionou ({candidates})") from ultimo_erro
 
     def gerar_texto(self, prompt: str, temperature: float = 0.3) -> str:
-        """Uma chamada crua, texto livre: tarefa/correcao/revisao do TOEFL e o diario."""
-        dados = self._chat(self._chat_payload(prompt, temperature, max_tokens=4000))
-        return (dados["choices"][0]["message"].get("content") or "").strip()
-
-    def estruturar(self, transcricao: str, canal: str, projeto: str | None,
-                   indice: str) -> dict:
-        """projeto=None significa 'decida voce' (audio caiu no canal de inbox)."""
-        if projeto:
-            roteamento = (
-                f'Este audio veio do canal #{canal}, que corresponde ao projeto '
-                f'"{projeto}". O campo "projeto" DEVE ser exatamente "{projeto}" e '
-                f'"confianca" DEVE ser "alta". Nao reavalie isso.'
-            )
-        else:
-            roteamento = (
-                f"Este audio caiu no canal de inbox (#{canal}), entao voce decide o "
-                "destino. Escolha UM projeto da lista abaixo. Se o audio disser "
-                "explicitamente a que projeto pertence, obedeca. Se nenhum projeto "
-                'encaixar bem, use "inbox" com confianca "baixa".\n\n'
-                f"PROJETOS DISPONIVEIS:\n{indice}"
-            )
-
-        prompt = (
-            _prompt("estruturar")
-            .replace("{{ROTEAMENTO}}", roteamento)
-            .replace("{{TRANSCRICAO}}", transcricao)
-        )
-        prompt += (
-            "\n\nResponda SOMENTE com um objeto JSON valido, sem markdown, "
-            "contendo exatamente estes campos: " + ", ".join(ESQUEMA["required"]) + "."
-        )
-        payload = self._chat_payload(prompt, 0.2, max_tokens=4000)
-        payload["response_format"] = {"type": "json_object"}
-        dados = self._chat(payload)
-        texto = dados["choices"][0]["message"].get("content") or ""
-        obj = _json(texto)
-        faltando = [k for k in ESQUEMA["required"] if k not in obj]
-        if faltando:
-            raise RuntimeError(f"resposta do DeepSeek sem campos: {faltando}")
-        return obj
-
-
-def _json(texto: str) -> dict:
-    t = (texto or "").strip()
-    if t.startswith("```"):
-        t = re.sub(r"^```(?:json)?\s*", "", t)
-        t = re.sub(r"\s*```$", "", t)
-    try:
-        v = json.loads(t)
-    except json.JSONDecodeError:
-        i, j = t.find("{"), t.rfind("}")
-        if i < 0 or j <= i:
-            raise
-        v = json.loads(t[i:j + 1])
-    if not isinstance(v, dict):
-        raise RuntimeError("DeepSeek nao devolveu um objeto JSON")
-    return v
-
-
-def _prompt(nome: str) -> str:
-    return (PROMPTS / f"{nome}.md").read_text(encoding="utf-8")
+        """Chamada de texto (TOEFL: tarefa/correcao/revisao). Sem thinking."""
+        return self._gerar([{"text": prompt}], temperature=temperature,
+                           max_output_tokens=4000)

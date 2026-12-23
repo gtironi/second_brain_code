@@ -30,9 +30,9 @@ ERRO = "x"
 # audio/mp4 (AAC dentro de container MP4) e a lista documentada do Gemini fala
 # em audio/aac — entao tentamos os dois antes de desistir.
 MIME_GEMINI = {
-    "audio/mp4": ["audio/aac", "audio/mp4"],
-    "audio/x-m4a": ["audio/aac", "audio/mp4"],
-    "audio/m4a": ["audio/aac", "audio/mp4"],
+    "audio/mp4": ["audio/mp4", "audio/aac"],
+    "audio/x-m4a": ["audio/m4a", "audio/mp4", "audio/aac"],
+    "audio/m4a": ["audio/m4a", "audio/mp4", "audio/aac"],
     "audio/aac": ["audio/aac"],
     "audio/mpeg": ["audio/mp3"],
     "audio/mp3": ["audio/mp3"],

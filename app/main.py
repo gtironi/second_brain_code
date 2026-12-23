@@ -1,19 +1,17 @@
-"""Segundo cerebro: audio no Slack -> nota estruturada no vault do Obsidian/GitHub.
+"""Segundo cerebro: audio no Slack -> transcricao literal no vault do Obsidian/GitHub.
 
 Roda como Cloud Run Job, disparado pelo Cloud Scheduler. Se nao tem nada pra fazer,
 gasta ~5 segundos de CPU e morre.
 
 Fluxo:
-    1. (TOEFL) envia a tarefa do dia ou a revisao de quarta, se for a hora
-    2. clona o vault
-    3. confere bloqueio, teto mensal de tokens e disjuntor de volume
-    4. lista audios sem ✅ nos canais em que o bot esta, tira os que ja estao
-       no livro-caixa (estado/processados.json) e processa so o que sobrou:
+    1. lista audios sem ✅ nos canais em que o bot esta, na janela segura
+    2. clona o vault e confere bloqueio, disjuntores de volume e teto de custo (R$)
+    3. para cada audio novo (pelo file ID, nunca pelo nome gerado):
        - #toefl: ignorado (corrigido em tempo real pelo servico de eventos)
        - #diario: transcreve e anexa em atividades/YYYY-MM.md
-       - outros: baixa -> transcreve -> estrutura -> escreve o .md
-    5. um commit com o lote inteiro (notas + livro-caixa + uso) -> push
-    6. reage ✅ so no que sobreviveu ao push
+       - outros: baixa -> transcreve -> escreve nota SO com a transcricao
+    4. um commit com o lote (notas + livro-caixa + uso estimado) -> push
+    5. reage ✅ so no que sobreviveu ao push
 """
 
 import argparse
@@ -39,7 +37,7 @@ def main() -> int:
     )
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true",
-                    help="processa e mostra, mas nao commita nem reage no Slack")
+                    help="transcreve e mostra, mas nao commita nem reage no Slack")
     args = ap.parse_args()
 
     cfg = Config.do_ambiente()
@@ -71,8 +69,7 @@ def main() -> int:
         )
         return 1
 
-    # Idempotencia de verdade fica no vault (Git), nao na reacao do Slack
-    # (some depois de 90 dias) nem em memoria do job (some quando o container morre).
+    # Idempotencia fica no vault (Git), nao na reacao do Slack (some depois de 90 dias).
     ja_processados = v.ids_processados()
     pendentes = [
         a for a in pendentes_slack
@@ -108,41 +105,44 @@ def main() -> int:
         v.publicar(f"bloqueio: {motivo}")
         return 1
 
-    # Disjuntor 3: teto mensal de tokens do DeepSeek.
+    # Disjuntor 3: teto mensal estimado em reais.
     uso = v.ler_uso()
     mes = agora.strftime("%Y-%m")
-    usado_mes = int((((uso.get("meses") or {}).get(mes) or {}).get("total")) or 0)
-    if usado_mes >= cfg.teto_tokens_mes:
-        log.error(
-            "teto mensal de tokens atingido: %d/%d no mes %s; nada sera processado",
-            usado_mes, cfg.teto_tokens_mes, mes,
+    reg = (uso.get("meses") or {}).get(mes) or {}
+    custo_mes = float(reg.get("custo_brl") or 0.0)
+    if custo_mes >= cfg.teto_custo_brl:
+        motivo = (
+            f"teto mensal de custo atingido: R$ {custo_mes:.2f} >= "
+            f"R$ {cfg.teto_custo_brl:.2f} ({mes})"
         )
+        log.error("%s", motivo)
+        v.bloquear(motivo)
+        v.publicar(f"bloqueio: {motivo}")
+        _avisar_slack(sl, cfg, motivo, custo_mes)
         return 1
-    restante = cfg.teto_tokens_mes - usado_mes
+    restante = cfg.teto_custo_brl - custo_mes
 
     cerebro = llm.LLM(
-        cfg.deepseek_api_key,
-        cfg.deepseek_base_url,
-        cfg.modelo,
-        cfg.reasoning_effort,
-        teto_restante_tokens=restante,
+        cfg.gcp_project, cfg.gcp_location, cfg.modelo, cfg.usd_brl,
+        teto_restante_brl=restante,
     )
-    indice = v.indice()
 
     mudou = False
     toefl_mudou = False
-    teto_atingido = False
+    custo_atingido = False
+    motivo_teto = ""
     if not args.dry_run:
         try:
             toefl_mudou = toefl.executar(sl, v, cerebro, cfg, agora)
             mudou = mudou or toefl_mudou
         except llm.TetoExcedido as erro:
-            log.error("teto mensal atingido no TOEFL: %s", erro)
-            teto_atingido = True
+            log.error("teto de custo atingido no TOEFL: %s", erro)
+            custo_atingido = True
+            motivo_teto = str(erro)
 
     processados, falhas, projetos_tocados = [], 0, set()
 
-    if not teto_atingido:
+    if not custo_atingido:
         for audio in pendentes:
             log.info("--- #%s %s (%s)", audio.canal, audio.nome, audio.ts)
             if audio.file_id in ja_processados:
@@ -158,40 +158,36 @@ def main() -> int:
                     )
                     ja_processados.add(audio.file_id)
                     processados.append(audio)
+                    projetos_tocados.add("diario")
                     mudou = True
-                    continue
-
-                # canal == projeto, exceto o canal de inbox, onde o modelo decide
-                if audio.canal == cfg.canal_inbox:
-                    projeto = None
                 else:
-                    projeto = audio.canal
-                    v.garantir_projeto(projeto)
+                    # canal = projeto; inbox cai em inbox/ porque nao ha mais LLM de roteamento
+                    projeto = None if audio.canal == cfg.canal_inbox else audio.canal
+                    if projeto:
+                        v.garantir_projeto(projeto)
 
-                bruto = sl.baixar(audio)
-                log.info("%.1f MB, transcrevendo...", len(bruto) / 1e6)
-                transcricao = cerebro.transcrever(bruto, audio.mimes_gemini)
-                log.info("transcricao: %d caracteres", len(transcricao))
+                    bruto = sl.baixar(audio)
+                    log.info("%.1f MB, transcrevendo...", len(bruto) / 1e6)
+                    transcricao = cerebro.transcrever(bruto, audio.mimes_gemini)
+                    log.info("transcricao: %d caracteres", len(transcricao))
 
-                dados = cerebro.estruturar(transcricao, audio.canal, projeto, indice)
-                log.info("-> %s (%s): %s", dados["projeto"], dados["confianca"], dados["titulo"])
+                    if args.dry_run:
+                        print(f"\n{'=' * 70}\n# {audio.nome} ({audio.canal})\n\n{transcricao}")
+                        continue
 
-                if args.dry_run:
-                    print(f"\n{'=' * 70}\n{vault._markdown(dados, transcricao, _meta(audio))}")
-                    continue
-
-                caminho = v.escrever_nota(dados, transcricao, _meta(audio))
-                v.registrar_processado(
-                    audio.file_id, audio, str(caminho.relative_to(v.raiz))
-                )
-                ja_processados.add(audio.file_id)
-                processados.append(audio)
-                projetos_tocados.add(dados["projeto"])
-                mudou = True
+                    caminho = v.escrever_transcricao(projeto, transcricao, _meta(audio))
+                    v.registrar_processado(
+                        audio.file_id, audio, str(caminho.relative_to(v.raiz))
+                    )
+                    ja_processados.add(audio.file_id)
+                    processados.append(audio)
+                    projetos_tocados.add(projeto or "inbox")
+                    mudou = True
 
             except llm.TetoExcedido as erro:
-                log.error("teto mensal atingido, parando: %s", erro)
-                teto_atingido = True
+                log.error("teto de custo atingido, parando: %s", erro)
+                custo_atingido = True
+                motivo_teto = str(erro)
                 break
             except Exception:
                 log.exception("falhou em %s", audio.nome)
@@ -199,43 +195,91 @@ def main() -> int:
                 if not args.dry_run:
                     sl.reagir(audio, slack.ERRO)
 
+            if not args.dry_run and (custo_mes + cerebro.usado["custo_brl"]) >= cfg.teto_custo_brl:
+                custo_atingido = True
+                motivo_teto = (
+                    f"teto mensal de custo atingido: R$ "
+                    f"{custo_mes + cerebro.usado['custo_brl']:.2f} >= "
+                    f"R$ {cfg.teto_custo_brl:.2f} ({mes})"
+                )
+                log.error("%s", motivo_teto)
+                break
+
     if args.dry_run:
         log.info("dry-run: nada foi commitado nem marcado")
         return 0
 
-    # Registra o uso mesmo se algo falhou depois de chamar o LLM.
-    if any(cerebro.usado.values()):
+    custo_total_mes = custo_mes
+    if any(float(v_) > 0 for v_ in cerebro.usado.values()):
         meses = uso.setdefault("meses", {})
-        reg = meses.setdefault(mes, {"entrada": 0, "saida": 0, "total": 0, "asr_ms": 0})
-        for chave in ("entrada", "saida", "total", "asr_ms"):
+        reg = meses.setdefault(mes, {
+            "audio_tokens": 0, "text_input_tokens": 0, "output_tokens": 0,
+            "chamadas": 0, "audios": 0, "custo_usd": 0.0, "custo_brl": 0.0,
+        })
+        for chave in ("audio_tokens", "text_input_tokens", "output_tokens", "chamadas", "audios"):
             reg[chave] = int(reg.get(chave) or 0) + int(cerebro.usado.get(chave) or 0)
+        for chave in ("custo_usd", "custo_brl"):
+            reg[chave] = round(float(reg.get(chave) or 0.0) + float(cerebro.usado.get(chave) or 0.0), 6)
         v.salvar_uso(uso)
         mudou = True
+        custo_total_mes = float(reg["custo_brl"])
         log.info(
-            "uso DeepSeek nesta execucao: %d tokens, %d ms de audio; mes %s: %d/%d tokens",
-            cerebro.usado["total"], cerebro.usado["asr_ms"], mes, reg["total"],
-            cfg.teto_tokens_mes,
+            "uso Gemini: %d audio(s), %d audio_tokens, %d text_in, %d out; "
+            "execucao R$ %.4f; mes %s: R$ %.2f / R$ %.2f",
+            cerebro.usado["audios"], cerebro.usado["audio_tokens"],
+            cerebro.usado["text_input_tokens"], cerebro.usado["output_tokens"],
+            cerebro.usado["custo_brl"], mes, custo_total_mes, cfg.teto_custo_brl,
         )
+
+    if not custo_atingido and custo_total_mes >= cfg.teto_custo_brl:
+        custo_atingido = True
+        motivo_teto = (
+            f"teto mensal de custo atingido: R$ {custo_total_mes:.2f} >= "
+            f"R$ {cfg.teto_custo_brl:.2f} ({mes})"
+        )
+    if custo_atingido:
+        v.bloquear(motivo_teto)
+        mudou = True
 
     if mudou:
         if processados:
-            alvos = ", ".join(sorted(projetos_tocados)) or "toefl/diario"
-            msg = f"notas: {len(processados)} nova(s) ({alvos})"
+            alvos = ", ".join(sorted(projetos_tocados)) or "inbox"
+            msg = f"transcricoes: {len(processados)} nova(s) ({alvos}); uso {mes}: R$ {custo_total_mes:.2f}"
         elif toefl_mudou:
-            msg = "notas: 0 nova(s) (toefl/diario)"
+            msg = f"notas: 0 nova(s) (toefl/diario); uso {mes}: R$ {custo_total_mes:.2f}"
+        elif custo_atingido:
+            msg = f"bloqueio: {motivo_teto}"
         else:
-            total_mes = int((((uso.get("meses") or {}).get(mes) or {}).get("total")) or 0)
-            msg = f"uso: {mes} {total_mes} tokens"
+            msg = f"uso: {mes} R$ {custo_total_mes:.2f}"
         v.publicar(msg)
-        # so marca ✅ depois do push: se o push falhar, nada se perde
         for audio in processados:
             sl.reagir(audio, slack.OK)
 
+    if custo_atingido:
+        _avisar_slack(sl, cfg, motivo_teto, custo_total_mes)
+
     log.info(
         "fim: %d ok, %d falha(s)%s",
-        len(processados), falhas, " [TETO MENSAL ATINGIDO]" if teto_atingido else "",
+        len(processados), falhas, " [TETO DE CUSTO ATINGIDO]" if custo_atingido else "",
     )
-    return 1 if (falhas or teto_atingido) else 0
+    return 1 if (falhas or custo_atingido) else 0
+
+
+def _avisar_slack(sl: slack.Slack, cfg: Config, motivo: str, custo: float) -> None:
+    texto = (
+        f"🚨 Segundo Cérebro: {motivo}. Estimativa do mês: R$ {custo:.2f} "
+        f"(teto configurado R$ {cfg.teto_custo_brl:.2f}). Fiquei TRAVADO e não vou "
+        f"processar mais nada. Para autorizar de novo, apague `estado/bloqueio.json` no "
+        f"vault (ou aumente o teto no código/config)."
+    )
+    try:
+        canal_id = sl.canal_id(cfg.canal_alerta)
+        if canal_id:
+            sl.postar(canal_id, texto)
+        else:
+            log.warning("canal de alerta #%s nao encontrado no Slack", cfg.canal_alerta)
+    except Exception:
+        log.exception("nao consegui avisar no Slack sobre o bloqueio")
 
 
 def _meta(audio: slack.Audio) -> dict:
@@ -244,6 +288,7 @@ def _meta(audio: slack.Audio) -> dict:
         "canal": audio.canal,
         "arquivo": audio.nome,
         "permalink": audio.permalink,
+        "file_id": audio.file_id,
     }
 
 

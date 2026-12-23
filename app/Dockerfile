@@ -1,9 +1,8 @@
 FROM python:3.12-slim
 
-# git: o vault e um repositorio. ffmpeg: converte o audio do Slack pro WAV/OGG
-# que o ASR do DeepSeek aceita.
+# git: o vault e um repositorio.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates ffmpeg \
+ && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1

@@ -26,14 +26,10 @@ interaction on your end.
 
 Once an hour, a small background job checks for new voice notes. Each one gets:
 
-1. **Transcribed** verbatim, in your own words.
-2. **Cleaned up** into a proper note — a summary, the reasoning, any action items you
-   mentioned, and a list of anything that stayed unclear and might be worth a
-   follow-up recording.
-3. **Routed** to the right project. If you didn't say which one out loud, it figures
-   that out from context.
-4. **Saved** into a personal knowledge vault on GitHub, organized by project, ready to
-   sync straight into Obsidian on your phone or desktop.
+1. **Transcribed** verbatim, in your own words, by Gemini Flash-Lite via Vertex AI.
+2. **Routed** to the channel's project folder (no LLM analysis/routing step).
+3. **Saved** into a personal knowledge vault on GitHub, as a Markdown note containing
+   just the transcription, ready to sync straight into Obsidian on your phone or desktop.
 
 A ✅ reaction on the original voice message tells you it's done. No dashboard, no app,
 no database — the vault itself (Git) is the ledger of what was processed.
@@ -56,8 +52,8 @@ spent writing them down.
   Cloud Run Job  ◀── Cloud Scheduler (hourly)
         │
         │  0) estado/processados.json no vault já tem o file ID? pula (0 LLM)
-        │  1) audio  → DeepSeek ASR (ffmpeg → WAV 16k) → verbatim transcript
-        │  2) text   → DeepSeek Flash → structured JSON (cleanup, routing, actions)
+        │  1) audio → Gemini Flash-Lite (Vertex) → transcrição literal
+        │  2) escreve nota só com a transcrição (sem análise/summary)
         ▼
   GitHub (vault) ──► Obsidian Git ──► phone & desktop
         │
@@ -96,7 +92,7 @@ Step-by-step: [SETUP.md](SETUP.md).
 ## Stack
 
 - **Slack** — capture surface. One channel = one project.
-- **DeepSeek Flash** — transcrição via ASR (`/v1/tools/asr`, áudio convertido com ffmpeg) e estruturação via `deepseek-flash` (reasoning baixo).
+- **Gemini 2.5 Flash-Lite (Vertex AI)** — transcrição literal com `thinkingBudget=0`, sem segunda chamada de análise.
 - **Cloud Run Jobs + Cloud Scheduler** — the only compute, scale-to-zero, hourly.
 - **GitHub + Obsidian Git** — the vault: versioned, synced to every device, plain
   Markdown.

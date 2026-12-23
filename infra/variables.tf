@@ -56,28 +56,34 @@ variable "canal_diario" {
   description = "canal de registro diario; audio vira append em atividades/YYYY-MM.md"
 }
 
-variable "deepseek_api_key" {
+variable "canal_alerta" {
   type        = string
-  sensitive   = true
-  description = "chave da API do DeepSeek (plataforma, sk-...) usada pelo ASR e pelo deepseek-flash"
+  default     = "notas_gerais"
+  description = "canal do Slack onde chega o aviso unico de teto de custo atingido"
 }
 
-variable "deepseek_model" {
+variable "gemini_model" {
   type        = string
-  default     = "deepseek-flash"
-  description = "modelo de texto do DeepSeek"
+  default     = "gemini-2.5-flash-lite"
+  description = "modelo Gemini via Vertex AI para transcricao"
 }
 
-variable "deepseek_reasoning_effort" {
+variable "gcp_location" {
   type        = string
-  default     = "low"
-  description = "esforco de reasoning do deepseek-flash (low/medium/high)"
+  default     = "global"
+  description = "location do Vertex AI (global funciona para 2.5 e 3.5 Flash-Lite)"
 }
 
-variable "teto_tokens_mes" {
+variable "teto_custo_brl" {
   type        = number
-  default     = 50000000
-  description = "teto mensal de tokens do DeepSeek; acima disso o job para sem chamar o LLM"
+  default     = 20.0
+  description = "teto mensal estimado em reais; ao atingir, o job trava e avisa no Slack uma vez"
+}
+
+variable "usd_brl" {
+  type        = number
+  default     = 5.5
+  description = "cambio USD->BRL usado so na estimativa de custo"
 }
 
 variable "janela_dias" {
