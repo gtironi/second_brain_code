@@ -15,7 +15,9 @@ log = logging.getLogger(__name__)
 ESTADO = "toefl/diario.json"
 PROMPTS = Path(__file__).parent / "prompts"
 
-# weekday() do Python: seg=0 ... dom=6. Sex..Ter = 5 tarefas; qua = revisao; qui = nada.
+# weekday() do Python: seg=0 ... dom=6. Sex..Ter = tarefas; qua = revisao; qui = nada.
+# Regra: segunda-feira sempre manda. Nos outros dias de tarefa, so manda se a
+# ultima tarefa enviada foi respondida; se nao foi, pula ate a proxima segunda.
 ACOES = {4: "speaking", 5: "email", 6: "speaking", 0: "essay", 1: "speaking", 2: "revisao"}
 
 # prompt de correcao por tipo de tarefa; o generico e so fallback
@@ -76,6 +78,18 @@ def executar(sl, v, llm, cfg, agora: datetime) -> bool:
 
     if any(d["data"] == hoje for d in estado["dias"]):
         return False
+
+    # Segunda sempre manda; nos outros dias, so continua se a ultima tarefa
+    # enviada tiver resposta do usuario na thread.
+    if agora.weekday() != 0 and estado["dias"]:
+        ultima = estado["dias"][-1]
+        if not _respondida(sl, canal, ultima):
+            log.info(
+                "ultima tarefa (%s, %s) sem resposta; pulando %s ate a proxima segunda",
+                ultima.get("data"), ultima.get("tipo"), hoje,
+            )
+            return False
+
     pergunta = llm.gerar_texto(_prompt("toefl_tarefa").replace("{{TIPO}}", acao))
     ts = sl.postar(canal, pergunta)
     estado["dias"].append({"data": hoje, "tipo": acao, "pergunta": pergunta, "ts": ts})
@@ -119,6 +133,19 @@ def corrigir(sl, llm, canal: str, evento: dict) -> None:
     finally:
         sl.remover_reacao(canal, ts, "eyes")
     sl.reagir_msg(canal, ts, "white_check_mark")
+
+
+def _respondida(sl, canal: str, dia: dict) -> bool:
+    """True se existe pelo menos uma mensagem do usuario na thread da tarefa."""
+    try:
+        mensagens = sl.respostas(canal, dia["ts"])
+    except Exception as erro:
+        log.warning("nao consegui checar respostas de %s: %s", dia.get("data"), erro)
+        return False
+    return any(
+        m.get("ts") != dia["ts"] and not m.get("bot_id")
+        for m in mensagens
+    )
 
 
 def _historico(sl, canal: str, dias: list[dict]) -> str:
